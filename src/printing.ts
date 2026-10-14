@@ -1,4 +1,5 @@
 // Printing: the pages are built as ordinary HTML (so the browser prints them, or saves them as a PDF), and shown first in a preview.
+import { type ChartColors, drawChart } from "./chartdraw";
 import type { Block, Engine, Kind, Look, SheetInfo } from "./engine";
 import { GLYPHS } from "./grid";
 import { ROW_SCALE } from "./layoutops";
@@ -12,8 +13,12 @@ import {
   DEFAULT_PRINT,
   PAPER_NAMES,
   chooseScale,
+  floatBox,
   geometry,
+  makeColStart,
+  makeRowTop,
   paginate,
+  placeOnPage,
   totalOf,
 } from "./paging";
 import { type Range, colName, rangeName } from "./refs";
@@ -47,6 +52,36 @@ interface Job {
   colW: number[];
   merges: Range[];
   tables: Range[];
+  /** Charts and pictures, in pixels from the top left of the sheet, charts first (pictures lie over them). */
+  floats: { x: number; y: number; w: number; h: number; src: string; alt: string }[];
+  colStart: (c: number) => number;
+  rowTop: (r: number) => number;
+}
+
+const PRINT_COLORS: ChartColors = { bg: "#ffffff", text: "#222222", grid: "#d9d9d9", accent: "#4472c4" };
+const MIN_CHART_PX = 80;
+const MIN_PICTURE_PX = 8;
+
+/** A chart as a picture, drawn the same way as on the screen (twice as sharp, for paper). */
+function chartImage(def: Parameters<typeof drawChart>[1], data: Parameters<typeof drawChart>[2], w: number, h: number): string {
+  const canvas = document.createElement("canvas");
+  const k = 2;
+  canvas.width = Math.max(1, Math.round(w * k));
+  canvas.height = Math.max(1, Math.round(h * k));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+  ctx.scale(k, k);
+  drawChart(ctx, def, data, 0, 0, w, h, PRINT_COLORS);
+  return canvas.toDataURL("image/png");
+}
+
+function dataUrl(bytes: Uint8Array, type: string): Promise<string> {
+  return new Promise((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result));
+    r.onerror = () => fail(r.error);
+    r.readAsDataURL(new Blob([bytes as BlobPart], { type }));
+  });
 }
 
 const loadOptions = (): PrintOptions => {
@@ -69,28 +104,40 @@ const saveOptions = (o: PrintOptions) => {
 async function loadJob(ctx: PrintContext, sheet: number, wanted: Range | null): Promise<Job | null> {
   const { engine } = ctx;
   const ext = await engine.extent(sheet);
-  if (ext.rows === 0 || ext.cols === 0) return null;
+  const [charts, pics] = await Promise.all([engine.charts(sheet), engine.pictures(sheet)]);
+  // the printed part includes the charts and pictures that reach beyond the data (unless only a selection is printed)
+  let rows = ext.rows;
+  let cols = ext.cols;
+  if (!wanted) {
+    for (const f of [...charts.map((c) => c.def), ...pics]) {
+      rows = Math.max(rows, f.toRow + (f.toRowOff > 0 ? 1 : 0));
+      cols = Math.max(cols, f.toCol + (f.toColOff > 0 ? 1 : 0));
+    }
+  }
+  if (rows === 0 || cols === 0) return null;
   const r: Range = wanted
-    ? { r0: wanted.r0, c0: wanted.c0, r1: Math.min(wanted.r1, ext.rows - 1), c1: Math.min(wanted.c1, ext.cols - 1) }
-    : { r0: 0, c0: 0, r1: ext.rows - 1, c1: ext.cols - 1 };
+    ? { r0: wanted.r0, c0: wanted.c0, r1: Math.min(wanted.r1, Math.max(ext.rows, rows) - 1), c1: Math.min(wanted.c1, Math.max(ext.cols, cols) - 1) }
+    : { r0: 0, c0: 0, r1: rows - 1, c1: cols - 1 };
   if (r.r1 < r.r0 || r.c1 < r.c0) return null;
   if ((r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1) > MAX_CELLS) throw new Error(`There is too much to print at once on “${ctx.sheets()[sheet]?.name}” (more than ${MAX_CELLS.toLocaleString()} cells). Select the cells to print and choose “Selection”.`);
   const [block, lay, tables] = await Promise.all([engine.window(sheet, r.r0, r.c0, r.r1, r.c1), engine.layout(sheet, r.c1 + 1), engine.tables(sheet)]);
   const over = new Map(lay.heights);
-  const rows: number[] = [];
+  const rowsShown: number[] = [];
   const rowH: number[] = [];
+  const scaled = new Map<number, number>();
+  for (const [row, h] of lay.heights) scaled.set(row, h === 0 ? 0 : Math.max(2, Math.round(h * ROW_SCALE)));
   for (let i = r.r0; i <= r.r1; i++) {
     const h = over.get(i);
     if (h === 0) continue;
-    rows.push(i);
+    rowsShown.push(i);
     rowH.push(h === undefined ? ROW_PX : Math.max(2, Math.round(h * ROW_SCALE)));
   }
-  const cols: number[] = [];
+  const colsShown: number[] = [];
   const colW: number[] = [];
   for (let c = r.c0; c <= r.c1; c++) {
     const w = lay.widths[c] ?? 90;
     if (w === 0) continue;
-    cols.push(c);
+    colsShown.push(c);
     colW.push(w);
   }
   const tableRects = tables.flatMap((t) => {
@@ -99,7 +146,20 @@ async function loadJob(ctx: PrintContext, sheet: number, wanted: Range | null): 
     const col = (s: string) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
     return [{ r0: Number(m[2]) - 1, c0: col(m[1]), r1: Number(m[4]) - 1, c1: col(m[3]) }];
   });
-  return { sheet, name: ctx.sheets()[sheet]?.name ?? "", r0: r.r0, c0: r.c0, block, rows, cols, rowH, colW, merges: lay.merges, tables: tableRects };
+  const colStart = makeColStart(lay.widths);
+  const rowTop = makeRowTop(scaled);
+  const floats: Job["floats"] = [];
+  for (const c of charts) {
+    const box = floatBox(c.def, colStart, rowTop, MIN_CHART_PX);
+    floats.push({ ...box, src: chartImage(c.def, c.data, box.w, box.h), alt: c.def.title || "Chart" });
+  }
+  for (let i = 0; i < pics.length; i++) {
+    const info = pics[i];
+    const box = floatBox(info, colStart, rowTop, MIN_PICTURE_PX);
+    const bytes = await engine.pictureData(sheet, i);
+    floats.push({ ...box, src: await dataUrl(bytes, `image/${info.format}`), alt: info.description || info.name });
+  }
+  return { sheet, name: ctx.sheets()[sheet]?.name ?? "", r0: r.r0, c0: r.c0, block, rows: rowsShown, cols: colsShown, rowH, colW, merges: lay.merges, tables: tableRects, floats, colStart, rowTop };
 }
 
 const EDGE_PX: Record<string, string> = { thin: "1px", hair: "1px", medium: "2px", thick: "3px", double: "3px" };
@@ -207,6 +267,14 @@ function pageHtml(job: Job, o: PrintOptions, g: Geometry, scale: number, spec: P
   html += "</table>";
   const bodyW = totalOf(colW) + (head ? HEAD_W : 0);
   const bodyH = totalOf(allH) + (head ? HEAD_H : 0);
+  // charts and pictures that fall on this page
+  if (job.floats.length && rows.length && cols.length) {
+    const region = { x0: job.colStart(cols[0]), y0: job.rowTop(rows[0]), width: bodyW, height: bodyH, headW: head ? HEAD_W : 0, headH: head ? HEAD_H : 0, titleH: title ? title.h : 0 };
+    for (const f of job.floats) {
+      const at = placeOnPage(f, region);
+      if (at && f.src) html += `<img class="pp-float" alt="${esc(f.alt)}" src="${f.src}" style="left:${at.left}px;top:${at.top}px;width:${f.w}px;height:${f.h}px">`;
+    }
+  }
   const section = document.createElement("section");
   section.className = "print-page";
   section.style.width = `${g.pageW}px`;
@@ -329,7 +397,7 @@ export function openPrint(ctx: PrintContext): void {
   buttons.append(close, go);
   const hint = document.createElement("p");
   hint.className = "muted";
-  hint.textContent = "The print window of your browser opens next: there you can choose a printer, or “Save as PDF”. Charts and pictures are not printed yet.";
+  hint.textContent = "The print window of your browser opens next: there you can choose a printer, or “Save as PDF”.";
   dlg.append(h, body, hint, buttons);
   close.addEventListener("click", () => dlg.close());
   dlg.addEventListener("close", () => {

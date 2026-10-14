@@ -499,3 +499,52 @@ test("links, notes and pictures: made, followed, kept in an .xlsx file and found
   await expect(page.locator("#status")).toContainText("Undone");
   expect(problems).toEqual([]);
 });
+
+test("a chart and a picture are printed with the cells, also when they reach past the data", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "Region\tQ1\tQ2\nNorth\t10\t20\nSouth\t5\t7\nEast\t8\t12");
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator("#namebox")).toHaveValue("A1:C4");
+  await page.locator('[data-tab="insert"]').click();
+  await page.locator("#s-chart").click();
+  await page.getByRole("menuitem", { name: "Column" }).click();
+  await expect(page.locator("#status")).toContainText("Chart added");
+  await goTo(page, "A12");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await page.locator("#pic-input").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator("#status")).toContainText("Picture added");
+
+  await page.evaluate(() => {
+    window.print = () => undefined;
+  });
+  await page.keyboard.press("Control+p");
+  const dialog = page.locator("dialog.print-dialog");
+  await expect(dialog.locator("[role=status]")).toHaveText("1 page.");
+  // the chart (it starts in column E, past the data) and the picture are on the page
+  await expect(dialog.locator(".pv-wrap img")).toHaveCount(2);
+  const sizes = await dialog.locator(".pv-wrap img").evaluateAll((l) => l.map((i) => [(i as HTMLImageElement).naturalWidth, (i as HTMLImageElement).naturalHeight]));
+  expect(sizes[0][0]).toBeGreaterThan(300); // the chart, drawn at twice its size
+  expect(sizes[1]).toEqual([1, 1]); // the picture
+  // only a selection: the chart lies outside it, so it is not printed
+  await page.getByRole("button", { name: "Close" }).click();
+  await goTo(page, "A1:C4");
+  await page.keyboard.press("Control+p");
+  await dialog.locator("select").first().selectOption("selection");
+  await expect(dialog.locator(".pv-wrap img")).toHaveCount(0);
+  await dialog.locator("select").first().selectOption("sheet");
+  await expect(dialog.locator(".pv-wrap img")).toHaveCount(2);
+  await dialog.getByRole("button", { name: "Print…" }).click();
+  // the real PDF holds both images
+  await page.emulateMedia({ media: "print" });
+  const pdf = await page.pdf({ preferCSSPageSize: true });
+  const text = pdf.toString("latin1");
+  expect((text.match(/\/Type\s*\/Page[^s]/g) ?? []).length).toBe(1);
+  expect((text.match(/\/Subtype\s*\/Image/g) ?? []).length).toBeGreaterThanOrEqual(2);
+  expect(problems).toEqual([]);
+});

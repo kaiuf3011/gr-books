@@ -560,6 +560,12 @@ dialog.print-dialog[open] {
 }
 .pp-body {
   transform-origin: 0 0;
+  position: relative;
+  overflow: hidden;
+}
+.pp-float {
+  position: absolute;
+  max-width: none;
 }
 .pp-table {
   border-collapse: collapse;

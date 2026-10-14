@@ -126,3 +126,64 @@ export function paginate(widths: number[], heights: number[], availW: number, av
 }
 
 export const totalOf = sum;
+
+// ----- charts and pictures on a page -----
+
+const EMU_PX = 9525;
+
+export interface FloatCorners {
+  fromCol: number;
+  fromRow: number;
+  fromColOff: number;
+  fromRowOff: number;
+  toCol: number;
+  toRow: number;
+  toColOff: number;
+  toRowOff: number;
+}
+
+/** The distance from the left of the sheet to the left of each column, given the widths of the first columns (0 = hidden). */
+export function makeColStart(widths: number[], fallback = 90): (c: number) => number {
+  const starts = [0];
+  for (const w of widths) starts.push(starts[starts.length - 1] + w);
+  return (c) => (c < starts.length ? starts[Math.max(0, c)] : starts[starts.length - 1] + (c - starts.length + 1) * fallback);
+}
+
+/** The distance from the top of the sheet to the top of each row, given the rows that are not the default height (0 = hidden). */
+export function makeRowTop(over: Map<number, number>, rowPx = 22): (r: number) => number {
+  const rows = [...over.keys()].sort((a, b) => a - b);
+  let sum = 0;
+  const cum = rows.map((r) => (sum += (over.get(r) ?? rowPx) - rowPx));
+  return (r) => {
+    let lo = 0;
+    let hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid] < r) lo = mid + 1;
+      else hi = mid;
+    }
+    return r * rowPx + (lo > 0 ? cum[lo - 1] : 0);
+  };
+}
+
+/** Where a chart or picture lies on the sheet, in pixels from the top left of the sheet. */
+export function floatBox(a: FloatCorners, colStart: (c: number) => number, rowTop: (r: number) => number, min: number): { x: number; y: number; w: number; h: number } {
+  const x = colStart(a.fromCol) + a.fromColOff / EMU_PX;
+  const y = rowTop(a.fromRow) + a.fromRowOff / EMU_PX;
+  const x1 = colStart(a.toCol) + a.toColOff / EMU_PX;
+  const y1 = rowTop(a.toRow) + a.toRowOff / EMU_PX;
+  return { x, y, w: Math.max(min, x1 - x), h: Math.max(min, y1 - y) };
+}
+
+/** The part of a page's table (in sheet pixels) that a box falls on, as a place inside the printed body; null if it misses. */
+export function placeOnPage(
+  box: { x: number; y: number; w: number; h: number },
+  page: { x0: number; y0: number; width: number; height: number; headW: number; headH: number; titleH: number },
+): { left: number; top: number } | null {
+  const bodyW = page.width;
+  const bodyH = page.height;
+  const left = page.headW + (box.x - page.x0);
+  const top = page.headH + page.titleH + (box.y - page.y0);
+  if (left >= bodyW || top >= bodyH || left + box.w <= page.headW || top + box.h <= page.headH + page.titleH) return null;
+  return { left, top };
+}

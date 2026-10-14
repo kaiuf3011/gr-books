@@ -47,3 +47,26 @@ describe("page breaks", () => {
     expect(pages[0].rows).toEqual([0, 1]);
   });
 });
+
+import { floatBox, makeColStart, makeRowTop, placeOnPage } from "../src/paging";
+
+describe("charts and pictures on a page", () => {
+  it("find their place on the sheet, with hidden rows and columns taking no room", () => {
+    const col = makeColStart([90, 0, 90, 50]);
+    expect([col(0), col(1), col(2), col(3), col(4), col(6)]).toEqual([0, 90, 90, 180, 230, 230 + 2 * 90]);
+    const row = makeRowTop(new Map([[1, 0], [3, 60]]));
+    expect([row(0), row(1), row(2), row(3), row(4)]).toEqual([0, 22, 22, 44, 44 + 60]);
+    const box = floatBox({ fromCol: 2, fromRow: 2, fromColOff: 9525 * 10, fromRowOff: 0, toCol: 3, toRow: 4, toColOff: 0, toRowOff: 9525 * 5 }, col, row, 8);
+    expect(box).toEqual({ x: 100, y: 22, w: 80, h: 44 + 60 + 5 - 22 });
+    expect(floatBox({ fromCol: 0, fromRow: 0, fromColOff: 0, fromRowOff: 0, toCol: 0, toRow: 0, toColOff: 0, toRowOff: 0 }, col, row, 8)).toEqual({ x: 0, y: 0, w: 8, h: 8 });
+  });
+  it("land on the pages they touch, and are left off the ones they miss", () => {
+    const page = { x0: 200, y0: 100, width: 300, height: 200, headW: 0, headH: 0, titleH: 0 };
+    expect(placeOnPage({ x: 250, y: 130, w: 50, h: 40 }, page)).toEqual({ left: 50, top: 30 });
+    expect(placeOnPage({ x: 0, y: 0, w: 100, h: 100 }, page)).toBeNull();
+    // one that starts on an earlier page still shows its end here
+    expect(placeOnPage({ x: 150, y: 130, w: 100, h: 40 }, page)).toEqual({ left: -50, top: 30 });
+    // below a repeated title row
+    expect(placeOnPage({ x: 250, y: 100, w: 50, h: 40 }, { ...page, titleH: 22, headH: 20 })).toEqual({ left: 50, top: 42 });
+  });
+});
