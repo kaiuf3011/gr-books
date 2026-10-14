@@ -38,7 +38,7 @@ A spreadsheet that runs entirely in your browser and installs like an app. No se
 - **Safe:** an unsaved-changes warning on close, and a backup of the open workbook in the browser (restored after a crash or a closed tab).
 - **Works offline** after the first visit (a service worker keeps the whole app on the device).
 
-What the engine keeps in a file that this screen does not yet show: comments are kept when you open and save a file, but the grid does not draw or edit them yet (the engine supports them; see "Not built yet").
+
 
 ## Charts, tables and pivot tables
 
@@ -71,9 +71,17 @@ File bar ▸ Print… (⌘P) shows the pages before anything is sent to a printe
 
 Checked: the page breaks the preview shows are the same as the pages of the PDF that Chrome makes (6 pages for the test data), and I looked at a page of that PDF. Not checked: a real printer, Safari and Firefox. Not printed yet: charts, a print area you set once and keep, manual page breaks, your own header and footer text, and pictures. A merged range that a page break cuts is printed cell by cell.
 
+## Links, notes and pictures
+
+- **Links** (Insert ▸ Link…, ⌘K, or right-click ▸ Link…): to a web address, an e-mail address (`mailto:`), a phone number (`tel:`) or a place in the workbook (`Sheet2!B3`). Linked cells show blue and underlined. ⌘-click a cell to follow it (Ctrl-click on Windows and Linux; on a Mac Ctrl-click is a right-click). Typing a plain address such as `https://example.com` or `www.example.com` into a cell makes it a link, as in Excel. **Only `http`, `https`, `mailto`, `tel` and `ftp` links are allowed**; a link that would run code (`javascript:`, `data:`…) is refused when you make it and again when you follow one from a file. Links are saved in `.xlsx` as real hyperlinks and are read from files. They move with their cells when rows and columns are inserted or deleted. On screen the blue colour is drawn by the editor; the cell's own format in the file is not changed, so Excel may show a linked cell as plain text with a working link.
+- **Notes** (Insert ▸ Note, ⇧F2, or right-click): a red corner marks a cell with a note, and the note shows when the pointer rests on the cell. Notes are plain text (no bold, colours or size). Saved in `.xlsx` as comments with the drawing part Excel needs to show them (not checked in Excel). Notes from newer “threaded comments” in Excel files are read as the plain notes Excel keeps beside them.
+- **Pictures** (Insert ▸ Picture…, or drop an image on the page): PNG, JPEG and GIF are kept as they are; other images the browser can read (WebP, BMP, AVIF, SVG) are converted to PNG when you add them (up to 15 MB). A picture can be moved, resized by its corner (it keeps its shape), given a description for screen readers (double-click it), deleted and brought back with Undo, and it moves with its cells. Saved in `.xlsx` as pictures in the sheet's drawing. **Pictures in other formats inside a file you open (WebP, BMP, EMF, SVG) cannot be kept and are dropped when you save, and cropping, rotation and effects set in Excel are not kept.** Pictures are not printed yet.
+
+An older unsaved-work backup from before notes, links and pictures were added cannot be read by this version; the program says so and removes it.
+
 ## Not built yet
 
-Pictures, notes, hyperlinks. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
+(Everything on the original list is built.) Charts and pictures are not printed yet. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
 
 ## Checked, and not checked
 

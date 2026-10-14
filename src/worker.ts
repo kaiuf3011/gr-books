@@ -5,6 +5,7 @@ import wasmUrl from "./engine-wasm/wasm_bg.wasm?url";
 import { decode, guessSeparator, parse, stringify } from "./csv";
 import type { Block, Deco, Kind, Look, Opened, SheetInfo } from "./engine";
 import { makeObjectOps } from "./objects";
+import { makeExtraOps } from "./extraops";
 import { makeFilterOps } from "./filterops";
 import { makeLayoutOps } from "./layoutops";
 import { makeRuleOps } from "./ruleops";
@@ -349,7 +350,7 @@ const ops: Record<string, (...a: never[]) => unknown> = {
   },
 };
 
-Object.assign(ops, makeObjectOps(m, () => sheetsOf().map((s) => s.name)), makeRuleOps(m), makeLayoutOps(m), makeFilterOps(m));
+Object.assign(ops, makeObjectOps(m, () => sheetsOf().map((s) => s.name)), makeRuleOps(m), makeLayoutOps(m), makeFilterOps(m), makeExtraOps(m));
 
 ctx.onmessage = async (e: MessageEvent<{ id: number; op: string; args: unknown[] }>) => {
   const { id, op, args } = e.data;

@@ -1,6 +1,7 @@
 // The page's side of the calculation engine: every call is sent to a Web Worker, which holds the workbook.
 import type { ChartDef, ChartKind, SeriesData } from "./chartdraw";
 import type { Criteria } from "./filter";
+import type { Anchor, Link, Note, PictureInfo } from "./extras";
 import type { Layout } from "./layoutops";
 import type { PivotLayout } from "./pivot";
 import type { CfRuleInput, CfView, Validation, ValidationResult } from "./rules";
@@ -147,6 +148,15 @@ export class Engine {
   refreshPivots = (sheet: number) => this.call<number>("refreshPivots", sheet);
   filterValues = (sheet: number, col: number, r0: number, r1: number) => this.call<{ values: { v: string; n: number }[]; truncated: boolean }>("filterValues", sheet, col, r0, r1);
   applyFilter = (sheet: number, r0: number, r1: number, columns: [number, Criteria][]) => this.call<{ shown: number; total: number }>("applyFilter", sheet, r0, r1, columns);
+  notes = (sheet: number) => this.call<Note[]>("notes", sheet);
+  setNote = (sheet: number, cell: string, text: string, author: string) => this.call<void>("setNote", sheet, cell, text, author);
+  links = (sheet: number) => this.call<Link[]>("links", sheet);
+  setLink = (sheet: number, range: string, link: Link | null) => this.call<void>("setLink", sheet, range, link);
+  pictures = (sheet: number) => this.call<PictureInfo[]>("pictures", sheet);
+  pictureData = (sheet: number, index: number) => this.call<Uint8Array>("pictureData", sheet, index);
+  addPicture = (sheet: number, place: Anchor & { name: string; description: string; format: string }, data: Uint8Array) => this.call<number>("addPicture", sheet, place, data);
+  setPicturePlace = (sheet: number, index: number, place: Anchor & { name: string; description: string; format: string }) => this.call<void>("setPicturePlace", sheet, index, place);
+  removePicture = (sheet: number, index: number) => this.call<void>("removePicture", sheet, index);
   layout = (sheet: number, columns: number) => this.call<Layout>("layout", sheet, columns);
   setRowsHeight = (sheet: number, r0: number, r1: number, height: number) => this.call<void>("setRowsHeight", sheet, r0, r1, height);
   hideRows = (sheet: number, r0: number, r1: number, hidden: boolean) => this.call<void>("hideRows", sheet, r0, r1, hidden);

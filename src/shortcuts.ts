@@ -26,6 +26,8 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
       ["Fill down / right", "⌘D  /  ⌘R"],
       ["Clear the cells", "Delete"],
       ["Filter on / off", "⇧⌘L"],
+      ["Link to a web page or place", "⌘K"],
+      ["Add or edit a note", "⇧F2"],
       ["Find", "⌘F"],
       ["Find and replace", "⌃H  or  ⇧⌘H"],
       ["Find next / previous", "⌘G  /  ⇧⌘G"],

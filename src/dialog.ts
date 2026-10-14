@@ -176,6 +176,7 @@ export function showMenu(x: number, y: number, items: MenuItem[], label = "Menu"
 
 export type Field =
   | { key: string; label: string; type: "text"; value: string }
+  | { key: string; label: string; type: "area"; value: string }
   | { key: string; label: string; type: "select"; value: string; options: [string, string][] }
   | { key: string; label: string; type: "check"; value: boolean };
 
@@ -186,14 +187,19 @@ export function form(title: string, lines: string[], fields: Field[], okLabel = 
   return new Promise((resolve) => {
     const d = make(title, lines);
     d.classList.add("form");
-    const inputs = new Map<string, HTMLInputElement | HTMLSelectElement>();
+    const inputs = new Map<string, HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>();
     for (const f of fields) {
       const label = document.createElement("label");
       label.className = f.type === "check" ? "form-row check" : "form-row";
       const span = document.createElement("span");
       span.textContent = f.label;
-      let input: HTMLInputElement | HTMLSelectElement;
-      if (f.type === "select") {
+      let input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+      if (f.type === "area") {
+        input = document.createElement("textarea");
+        input.rows = 6;
+        input.value = f.value;
+        label.classList.add("area");
+      } else if (f.type === "select") {
         input = document.createElement("select");
         for (const [value, text] of f.options) input.append(new Option(text, value));
         input.value = f.value;

@@ -412,3 +412,90 @@ test("a filter hides the rows that do not match, by values and by a condition, a
   await expect(page.locator("#status")).toContainText("Filter off");
   expect(problems).toEqual([]);
 });
+
+test("links, notes and pictures: made, followed, kept in an .xlsx file and found again after opening it", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.evaluate(() => {
+    (window as unknown as { __opened: string[] }).__opened = [];
+    window.open = ((url: string) => {
+      (window as unknown as { __opened: string[] }).__opened.push(String(url));
+      return null;
+    }) as typeof window.open;
+  });
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "Site\tNotes\nHome page\tmain\nDocs\tmanual");
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator("#namebox")).toHaveValue("A1:B3");
+  await page.locator('[data-tab="insert"]').click();
+
+  // a link: an address that could run code is refused, a web address is completed and followed with ⌘ or Ctrl
+  await goTo(page, "A2");
+  await page.locator("#s-link").click();
+  const form = page.locator("dialog.form");
+  await form.locator("input[type=text]").nth(0).fill("javascript:alert(1)");
+  await form.getByRole("button", { name: "OK" }).click();
+  await expect(page.locator("#status")).toContainText("not an address that can be linked to");
+  await page.locator("#s-link").click();
+  await form.locator("input[type=text]").nth(0).fill("example.com/docs");
+  await form.locator("input[type=text]").nth(1).fill("Our docs");
+  await form.getByRole("button", { name: "OK" }).click();
+  await expect(page.locator("#status")).toContainText("Link saved");
+  await goTo(page, "A2");
+  await expect(page.locator("#formula")).toHaveValue("Our docs");
+  await page.locator(".grid-scroller").click({ position: { x: 54 + 40, y: 26 + 22 + 10 }, modifiers: ["Meta"] });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual(["https://example.com/docs"]);
+
+  // a note: shown when the pointer rests on the cell
+  await goTo(page, "B3");
+  await page.locator("#s-note").click();
+  await form.locator("textarea").fill("Ask Ann\nbefore Friday");
+  await form.getByRole("button", { name: "OK" }).click();
+  await expect(page.locator("#status")).toContainText("Note saved");
+  await page.locator(".grid-scroller").hover({ position: { x: 54 + 90 + 40, y: 26 + 44 + 10 } });
+  await expect(page.locator(".note-tip")).toHaveText("Ask Ann\nbefore Friday");
+  await page.mouse.move(5, 5);
+  await expect(page.locator(".note-tip")).toHaveCount(0);
+
+  // a picture, placed away from the note
+  await goTo(page, "E6");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await page.locator("#pic-input").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator("#status")).toContainText("Picture added");
+
+  // saved as .xlsx and opened again: all three are there
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const bytes = readFileSync((await saved.path())!);
+  const text = bytes.toString("latin1");
+  expect(text).toContain("xl/comments1.xml");
+  expect(text).toContain("xl/media/image1.png");
+  await page.reload();
+  await expect(page.locator("#status")).toContainText("Ready");
+  await page.locator("#file-input").setInputFiles({ name: "again.xlsx", mimeType: "application/octet-stream", buffer: bytes });
+  await expect(page.locator("#status")).toContainText("Opened again.xlsx");
+  await page.waitForTimeout(500);
+  await page.mouse.move(5, 5);
+  await page.locator(".grid-scroller").hover({ position: { x: 54 + 90 + 40, y: 26 + 44 + 10 } });
+  await page.waitForTimeout(800);
+  await expect(page.locator(".note-tip")).toHaveText("Ask Ann\nbefore Friday");
+  await page.evaluate(() => {
+    (window as unknown as { __opened: string[] }).__opened = [];
+    window.open = ((url: string) => {
+      (window as unknown as { __opened: string[] }).__opened.push(String(url));
+      return null;
+    }) as typeof window.open;
+  });
+  await page.locator(".grid-scroller").click({ position: { x: 54 + 40, y: 26 + 22 + 10 }, modifiers: ["Meta"] });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual(["https://example.com/docs"]);
+  // the picture came back too: a click on it selects it, Delete takes it away, Undo brings it back
+  await page.locator(".grid-scroller").click({ position: { x: 54 + 90 * 4 + 3, y: 26 + 22 * 5 + 3 } });
+  await page.keyboard.press("Delete");
+  await expect(page.locator("#status")).toContainText("Picture deleted");
+  await page.keyboard.press("Control+z");
+  await expect(page.locator("#status")).toContainText("Undone");
+  expect(problems).toEqual([]);
+});

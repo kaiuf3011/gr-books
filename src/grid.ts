@@ -2,6 +2,7 @@
 // from a scroller element whose content has the full size of the sheet.
 import { type ChartDef, type ChartColors, type SeriesData, drawChart } from "./chartdraw";
 import type { Block, Deco, Engine, Kind, Look, TableInfo } from "./engine";
+import type { Anchor, Link, Note, PictureInfo } from "./extras";
 import { ask } from "./dialog";
 import type { Validation } from "./rules";
 import { rects } from "./rules";
@@ -14,6 +15,9 @@ const DEFAULT_W = 90;
 const LOADED_COLS = 512;
 const PAD = 5;
 const EMU = 9525;
+/** On a Mac Ctrl-click is a right click, so only ⌘ follows a link there; elsewhere Ctrl does. */
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const followKey = (e: { metaKey: boolean; ctrlKey: boolean }) => e.metaKey || (e.ctrlKey && !IS_MAC);
 const MIN_CHART = 80;
 const TABLE_BLUE = "#4472c4";
 
@@ -63,6 +67,18 @@ export interface PlacedChart {
   data: SeriesData[];
 }
 
+/** A picture on the sheet, with the decoded image once it is ready. */
+export interface PlacedPicture {
+  info: PictureInfo;
+  bitmap: ImageBitmap | null;
+}
+
+/** A chart or a picture floating over the sheet. */
+export interface FloatRef {
+  kind: "chart" | "picture";
+  index: number;
+}
+
 interface Palette {
   bg: string;
   grid: string;
@@ -72,12 +88,13 @@ interface Palette {
   headerActive: string;
   accent: string;
   error: string;
+  link: string;
 }
 
 function palette(): Palette {
   const css = getComputedStyle(document.documentElement);
   const v = (n: string) => css.getPropertyValue(n).trim();
-  return { bg: v("--cell-bg"), grid: v("--grid-line"), text: v("--text"), header: v("--header-bg"), headerText: v("--header-text"), headerActive: v("--header-active"), accent: v("--accent"), error: v("--error") };
+  return { bg: v("--cell-bg"), grid: v("--grid-line"), text: v("--text"), header: v("--header-bg"), headerText: v("--header-text"), headerActive: v("--header-active"), accent: v("--accent"), error: v("--error"), link: v("--link") || "#0563c1" };
 }
 
 export interface GridEvents {
@@ -89,12 +106,18 @@ export interface GridEvents {
   columnResized(c0: number, c1: number, width: number): void;
   rowResized(r0: number, r1: number, height: number): void;
   contextMenu(x: number, y: number): void;
-  /** A chart was selected (or none: null). */
-  chartSelected(index: number | null): void;
-  /** A chart was moved or resized by hand. */
-  chartMoved(index: number, def: ChartDef): void;
-  chartMenu(index: number, x: number, y: number): void;
-  chartOpen(index: number): void;
+  /** A chart or picture was selected (or none: null). */
+  floatSelected(ref: FloatRef | null): void;
+  /** A chart or picture was moved or resized by hand. */
+  floatMoved(ref: FloatRef, anchor: Anchor): void;
+  floatMenu(ref: FloatRef, x: number, y: number): void;
+  floatOpen(ref: FloatRef): void;
+  /** A link was followed (⌘ or Ctrl and a click). */
+  openLink(link: Link): void;
+  /** The pointer is over a cell with a note (text) or left it (null); (x, y) is where the pointer is on the page. */
+  noteHover(text: string | null, x: number, y: number): void;
+  /** Something was typed into a cell and written. */
+  entered(cell: Cell, input: string): void;
   /** The arrow of a list cell was pressed; (x, y) is the bottom left of the cell on the page. */
   openList(cell: Cell, x: number, y: number): void;
   /** A filter button was pressed; (x, y) is the bottom left of the heading cell on the page. */
@@ -137,11 +160,15 @@ export class Grid {
   private found = new Set<number>();
   private charts: PlacedChart[] = [];
   private tableRects: { r: Range; name: string }[] = [];
-  private chartSel: number | null = null;
+  private pictures: PlacedPicture[] = [];
+  private floatSel: FloatRef | null = null;
+  private links = new Map<number, Link>();
+  private notes = new Map<number, string>();
+  private hoverNote = -1;
   private rules: { r: Range; v: Validation }[] = [];
   private validating = false;
   private filter: { row: number; c0: number; c1: number; active: Set<number> } | null = null;
-  private drag: { index: number; mode: "move" | "size"; x: number; y: number; def: ChartDef; moved: boolean } | null = null;
+  private drag: { ref: FloatRef; mode: "move" | "size"; x: number; y: number; anchor: Anchor; moved: boolean } | null = null;
   locked = false;
   /** Another input that edits the same text (the formula bar); moving focus to it keeps the edit. */
   linked: HTMLElement | null = null;
@@ -169,7 +196,11 @@ export class Grid {
     if (!ctx) throw new Error("This browser cannot draw the grid (no 2D canvas).");
     this.ctx = ctx;
     this.layoutColumns();
-    this.scroller.addEventListener("scroll", () => this.redraw());
+    this.scroller.addEventListener("scroll", () => {
+      this.clearNoteHover();
+      this.redraw();
+    });
+    this.scroller.addEventListener("pointerleave", () => this.clearNoteHover());
     this.scroller.addEventListener("pointerdown", (e) => this.onDown(e));
     this.scroller.addEventListener("pointermove", (e) => this.onMove(e));
     this.scroller.addEventListener("pointerup", () => this.onUp());
@@ -177,10 +208,10 @@ export class Grid {
     this.scroller.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       const h = this.hit(e);
-      const ci = this.chartAt(e);
-      if (ci !== null) {
-        this.selectChart(ci);
-        this.events.chartMenu(ci, e.clientX, e.clientY);
+      const fl = this.floatAt(e);
+      if (fl !== null) {
+        this.selectFloat(fl);
+        this.events.floatMenu(fl, e.clientX, e.clientY);
         return;
       }
       if (h?.cell && !this.inSelection(h.cell)) this.select(h.cell);
@@ -193,6 +224,12 @@ export class Grid {
     new ResizeObserver(() => this.resize()).observe(host);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.refreshColors());
     this.resize();
+  }
+
+  private clearNoteHover(): void {
+    if (this.hoverNote === -1) return;
+    this.hoverNote = -1;
+    this.events.noteHover(null, 0, 0);
   }
 
   refreshColors(): void {
@@ -485,8 +522,55 @@ export class Grid {
       const r = parseRange(t.reference.includes("!") ? t.reference.split("!").pop()! : t.reference);
       return r ? [{ r, name: t.name }] : [];
     });
-    if (this.chartSel !== null && this.chartSel >= charts.length) this.selectChart(null);
+    const sel = this.floatSel;
+    if (sel && sel.kind === "chart" && sel.index >= charts.length) this.selectFloat(null);
     this.redraw();
+  }
+
+  setPictures(list: PlacedPicture[]): void {
+    this.pictures = list;
+    const sel = this.floatSel;
+    if (sel && sel.kind === "picture" && sel.index >= list.length) this.selectFloat(null);
+    this.redraw();
+  }
+
+  /** Links and notes of the sheet, to show them (blue underlined text, a red corner). */
+  setLinksAndNotes(links: Link[], notes: Note[]): void {
+    const cells = (ref: string): [number, number, number, number] | null => {
+      const m = /^\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?([A-Za-z]{1,3})\$?(\d+))?$/.exec(ref.trim());
+      if (!m) return null;
+      const col = (t: string) => [...t.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+      const r0 = Number(m[2]) - 1;
+      const c0 = col(m[1]);
+      return [r0, c0, Number(m[4] ?? m[2]) - 1, col(m[3] ?? m[1])];
+    };
+    this.links = new Map();
+    let budget = 100_000;
+    for (const l of links) {
+      const r = cells(l.cellRef);
+      if (!r) continue;
+      for (let row = r[0]; row <= r[2] && budget > 0; row++) for (let col = r[1]; col <= r[3] && budget > 0; col++, budget--) this.links.set(row * MAX_COLS + col, l);
+    }
+    this.notes = new Map();
+    for (const n of notes) {
+      const r = cells(n.cellRef);
+      if (r) this.notes.set(r[0] * MAX_COLS + r[1], n.text);
+    }
+    this.redraw();
+  }
+
+  linkAt(row: number, col: number): Link | undefined {
+    return this.links.get(row * MAX_COLS + col);
+  }
+
+  noteAt(row: number, col: number): string | undefined {
+    return this.notes.get(row * MAX_COLS + col);
+  }
+
+  /** The corners for a rectangle of `w` by `h` pixels whose top left is the top left of a cell. */
+  anchorAt(row: number, col: number, w: number, h: number): Anchor {
+    const a = this.place({ fromCol: 0, fromRow: 0, fromColOff: 0, fromRowOff: 0, toCol: 0, toRow: 0, toColOff: 0, toRowOff: 0 }, this.starts[clamp(col, 0, MAX_COLS - 1)], this.rowTop(clamp(row, 0, MAX_ROWS - 1)), w, h);
+    return a;
   }
 
   /** Shows filter buttons on a heading row (null takes them away); `active` are the columns that are filtering. */
@@ -530,28 +614,31 @@ export class Grid {
     this.events.openList(a, rect.left + this.colX(a.col, v.x), rect.top + this.rowEnd(a.row, v.y));
   }
 
-  get chartIndex(): number | null {
-    return this.chartSel;
+  get selectedFloat(): FloatRef | null {
+    return this.floatSel;
   }
 
-  selectChart(index: number | null): void {
-    if (this.chartSel === index) return;
-    this.chartSel = index;
-    this.events.chartSelected(index);
+  selectFloat(ref: FloatRef | null): void {
+    const a = this.floatSel;
+    if (a === ref || (a && ref && a.kind === ref.kind && a.index === ref.index)) return;
+    this.floatSel = ref;
+    this.events.floatSelected(ref);
     this.redraw();
   }
 
   /** The chart's place in the sheet, in pixels from the top left of cell A1. */
-  private chartBox(d: ChartDef) {
+  private chartBox(d: Anchor) {
     const x0 = this.starts[clamp(d.fromCol, 0, MAX_COLS - 1)] + d.fromColOff / EMU;
     const y0 = this.rowTop(clamp(d.fromRow, 0, MAX_ROWS - 1)) + d.fromRowOff / EMU;
     const x1 = this.starts[clamp(d.toCol, 0, MAX_COLS - 1)] + d.toColOff / EMU;
     const y1 = this.rowTop(clamp(d.toRow, 0, MAX_ROWS - 1)) + d.toRowOff / EMU;
-    return { x: x0, y: y0, w: Math.max(MIN_CHART, x1 - x0), h: Math.max(MIN_CHART, y1 - y0) };
+    // a chart is at least MIN_CHART across; a picture may be as small as its image
+    const min = "series" in d ? MIN_CHART : 8;
+    return { x: x0, y: y0, w: Math.max(min, x1 - x0), h: Math.max(min, y1 - y0) };
   }
 
   /** Puts a chart at a place given in pixels (from the top left of cell A1). */
-  private place(d: ChartDef, x: number, y: number, w: number, h: number): ChartDef {
+  private place<T extends Anchor>(d: T, x: number, y: number, w: number, h: number): T {
     const at = (px: number) => {
       const c = this.colAt(Math.max(0, px));
       return { c, off: Math.round((Math.max(0, px) - this.starts[c]) * EMU) };
@@ -567,20 +654,26 @@ export class Grid {
     return { ...d, fromCol: a.c, fromColOff: a.off, toCol: b.c, toColOff: b.off, fromRow: c.r, fromRowOff: c.off, toRow: e.r, toRowOff: e.off };
   }
 
-  /** The chart under a point of the page, the top one first. */
-  private chartAt(e: { clientX: number; clientY: number }): number | null {
+  /** The chart or picture under a point of the page, the top one first (pictures lie over charts). */
+  private floatAt(e: { clientX: number; clientY: number }): FloatRef | null {
     const rect = this.scroller.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
     if (px < HEADER_W || py < HEADER_H) return null;
     const v = this.view();
-    for (let i = this.charts.length - 1; i >= 0; i--) {
-      const b = this.chartBox(this.charts[i].def);
+    const inside = (a: Anchor) => {
+      const b = this.chartBox(a);
       const x = this.pageX(b.x, v.x);
       const y = this.pageY(b.y, v.y);
-      if (px >= x && px <= x + b.w && py >= y && py <= y + b.h) return i;
-    }
+      return px >= x && px <= x + b.w && py >= y && py <= y + b.h;
+    };
+    for (let i = this.pictures.length - 1; i >= 0; i--) if (inside(this.pictures[i].info)) return { kind: "picture", index: i };
+    for (let i = this.charts.length - 1; i >= 0; i--) if (inside(this.charts[i].def)) return { kind: "chart", index: i };
     return null;
+  }
+
+  private anchorOf(ref: FloatRef): Anchor {
+    return ref.kind === "chart" ? this.charts[ref.index].def : this.pictures[ref.index].info;
   }
 
   private tableAt(r: number, c: number) {
@@ -598,20 +691,39 @@ export class Grid {
   private paintCharts(v: { x: number; y: number }, pane: string): void {
     const { ctx, pal: p } = this;
     const colors: ChartColors = { bg: p.bg, text: p.text, grid: p.grid, accent: p.accent };
-    this.charts.forEach((ch, i) => {
-      const b = this.chartBox(ch.def);
-      if (this.chartPane(b) !== pane) return;
+    const visible = (a: Anchor) => {
+      const b = this.chartBox(a);
+      if (this.chartPane(b) !== pane) return null;
       const x = this.pageX(b.x, v.x);
       const y = this.pageY(b.y, v.y);
-      if (x > this.width || y > this.height || x + b.w < HEADER_W || y + b.h < HEADER_H) return;
-      drawChart(ctx, ch.def, ch.data, x, y, b.w, b.h, colors);
-      if (i === this.chartSel) {
-        ctx.strokeStyle = p.accent;
-        ctx.lineWidth = 2;
-        ctx.strokeRect(x, y, b.w, b.h);
-        ctx.fillStyle = p.accent;
-        ctx.fillRect(x + b.w - 6, y + b.h - 6, 10, 10);
+      if (x > this.width || y > this.height || x + b.w < HEADER_W || y + b.h < HEADER_H) return null;
+      return { x, y, w: b.w, h: b.h };
+    };
+    const frame = (box: { x: number; y: number; w: number; h: number }) => {
+      ctx.strokeStyle = p.accent;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(box.x, box.y, box.w, box.h);
+      ctx.fillStyle = p.accent;
+      ctx.fillRect(box.x + box.w - 6, box.y + box.h - 6, 10, 10);
+    };
+    const sel = this.floatSel;
+    this.charts.forEach((ch, i) => {
+      const box = visible(ch.def);
+      if (!box) return;
+      drawChart(ctx, ch.def, ch.data, box.x, box.y, box.w, box.h, colors);
+      if (sel && sel.kind === "chart" && sel.index === i) frame(box);
+    });
+    this.pictures.forEach((pic, i) => {
+      const box = visible(pic.info);
+      if (!box) return;
+      if (pic.bitmap) ctx.drawImage(pic.bitmap, box.x, box.y, box.w, box.h);
+      else {
+        ctx.fillStyle = p.header;
+        ctx.fillRect(box.x, box.y, box.w, box.h);
+        ctx.strokeStyle = p.grid;
+        ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
       }
+      if (sel && sel.kind === "picture" && sel.index === i) frame(box);
     });
   }
 
@@ -649,14 +761,22 @@ export class Grid {
     if (this.editing) this.commit();
     this.focus();
     e.preventDefault();
-    const fcol = this.chartAt(e) === null ? this.filterColAt(h, e) : null;
+    const fcol = this.floatAt(e) === null ? this.filterColAt(h, e) : null;
     if (fcol !== null) {
       const v = this.view();
       const rect = this.scroller.getBoundingClientRect();
       this.events.filterButton(fcol, rect.left + this.colX(fcol, v.x), rect.top + this.rowEnd(h.cell.row, v.y));
       return;
     }
-    if (!h.header && this.chartAt(e) === null && this.listArrow() && h.cell.row === this.anchor.row && h.cell.col === this.anchor.col) {
+    if (!h.header && followKey(e) && this.floatAt(e) === null) {
+      const link = this.linkAt(h.cell.row, h.cell.col);
+      if (link) {
+        this.select(h.cell);
+        this.events.openLink(link);
+        return;
+      }
+    }
+    if (!h.header && this.floatAt(e) === null && this.listArrow() && h.cell.row === this.anchor.row && h.cell.col === this.anchor.col) {
       const rect = this.scroller.getBoundingClientRect();
       const x = this.sheetX(e.clientX - rect.left - HEADER_W, this.scroller.scrollLeft);
       if (x >= this.starts[h.cell.col + 1] - 18) {
@@ -664,10 +784,10 @@ export class Grid {
         return;
       }
     }
-    const ci = h.header ? null : this.chartAt(e);
-    if (ci !== null) {
-      this.selectChart(ci);
-      const d = this.charts[ci].def;
+    const fl = h.header ? null : this.floatAt(e);
+    if (fl !== null) {
+      this.selectFloat(fl);
+      const d = this.anchorOf(fl);
       const b = this.chartBox(d);
       const rect = this.scroller.getBoundingClientRect();
       const x = e.clientX - rect.left;
@@ -675,11 +795,11 @@ export class Grid {
       const bx = this.pageX(b.x, this.scroller.scrollLeft);
       const by = this.pageY(b.y, this.scroller.scrollTop);
       const corner = x >= bx + b.w - 12 && y >= by + b.h - 12;
-      this.drag = { index: ci, mode: corner ? "size" : "move", x: e.clientX, y: e.clientY, def: d, moved: false };
+      this.drag = { ref: fl, mode: corner ? "size" : "move", x: e.clientX, y: e.clientY, anchor: { ...d }, moved: false };
       this.scroller.setPointerCapture(e.pointerId);
       return;
     }
-    this.selectChart(null);
+    this.selectFloat(null);
     if (h.edge !== null && e.detail < 2) {
       const sel = this.range;
       const whole = sel.r0 === 0 && sel.r1 >= MAX_ROWS - 1 && h.edge >= sel.c0 && h.edge <= sel.c1;
@@ -715,9 +835,19 @@ export class Grid {
       const dy = e.clientY - d.y;
       if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
       d.moved = true;
-      const b = this.chartBox(d.def);
-      const next = d.mode === "move" ? this.place(d.def, b.x + dx, b.y + dy, b.w, b.h) : this.place(d.def, b.x, b.y, Math.max(MIN_CHART, b.w + dx), Math.max(MIN_CHART, b.h + dy));
-      this.charts[d.index] = { ...this.charts[d.index], def: next };
+      const b = this.chartBox(d.anchor);
+      let w = Math.max(MIN_CHART, b.w + dx);
+      let hgt = Math.max(MIN_CHART, b.h + dy);
+      const pic = d.ref.kind === "picture" ? this.pictures[d.ref.index] : null;
+      if (pic?.bitmap && d.mode === "size") {
+        // a picture keeps its shape
+        const ratio = pic.bitmap.height / pic.bitmap.width;
+        w = Math.max(30, b.w + dx);
+        hgt = Math.max(30, w * ratio);
+      }
+      const next = d.mode === "move" ? this.place(d.anchor, b.x + dx, b.y + dy, b.w, b.h) : this.place(d.anchor, b.x, b.y, w, hgt);
+      if (d.ref.kind === "chart") this.charts[d.ref.index] = { ...this.charts[d.ref.index], def: { ...this.charts[d.ref.index].def, ...next } };
+      else this.pictures[d.ref.index] = { ...this.pictures[d.ref.index], info: { ...this.pictures[d.ref.index].info, ...next } };
       this.redraw();
       return;
     }
@@ -732,7 +862,13 @@ export class Grid {
       return;
     }
     const h = this.hit(e);
-    this.scroller.style.cursor = h?.edge != null ? "col-resize" : h?.redge != null ? "row-resize" : "";
+    const overLink = !!h && !h.header && followKey(e) && this.linkAt(h.cell.row, h.cell.col) !== undefined;
+    this.scroller.style.cursor = h?.edge != null ? "col-resize" : h?.redge != null ? "row-resize" : overLink ? "pointer" : "";
+    const nk = h && !h.header && this.floatAt(e) === null && this.notes.has(h.cell.row * MAX_COLS + h.cell.col) ? h.cell.row * MAX_COLS + h.cell.col : -1;
+    if (nk !== this.hoverNote) {
+      this.hoverNote = nk;
+      this.events.noteHover(nk >= 0 ? (this.notes.get(nk) ?? null) : null, e.clientX, e.clientY);
+    }
     if (!this.selecting || !h || h.header) return;
     if (h.cell.row !== this.cursor.row || h.cell.col !== this.cursor.col) this.select(h.cell, true);
   }
@@ -741,7 +877,7 @@ export class Grid {
     if (this.drag) {
       const d = this.drag;
       this.drag = null;
-      if (d.moved) this.events.chartMoved(d.index, this.charts[d.index].def);
+      if (d.moved) this.events.floatMoved(d.ref, this.anchorOf(d.ref));
       return;
     }
     if (this.resizing) {
@@ -760,9 +896,9 @@ export class Grid {
   private onDouble(e: MouseEvent): void {
     const h = this.hit(e);
     if (!h || this.locked) return;
-    const ci = h.header ? null : this.chartAt(e);
-    if (ci !== null) {
-      this.events.chartOpen(ci);
+    const fl = h.header ? null : this.floatAt(e);
+    if (fl !== null) {
+      this.events.floatOpen(fl);
       return;
     }
     if (h.edge !== null) {
@@ -880,6 +1016,7 @@ export class Grid {
       .set(this.sheet, cell.row, cell.col, input)
       .then(() => {
         this.events.changed();
+        this.events.entered(cell, input);
         this.invalidate();
       })
       .catch((e) => {
@@ -1110,6 +1247,7 @@ export class Grid {
           ctx.fillStyle = "rgba(255, 213, 0, 0.45)";
           ctx.fillRect(x, y, cw, rh);
         }
+        if (this.notes.size > 0 && this.notes.has(r * MAX_COLS + c)) this.paintNoteMark(x + cw, y);
       }
     }
     for (let r = lo; r <= hi; r++) {
@@ -1165,7 +1303,8 @@ export class Grid {
     const tbl = this.tableAt(r, c);
     const inHeader = tbl !== undefined && r === tbl.r.r0 && !look?.fill;
     if (inHeader) ctx.font = ctx.font.replace(/^(italic )?(bold )?/, "$1bold ");
-    ctx.fillStyle = kind === 4 ? p.error : inHeader && !look?.color ? "#ffffff" : look?.color || p.text;
+    const isLink = this.links.has(r * MAX_COLS + c);
+    ctx.fillStyle = kind === 4 ? p.error : inHeader && !look?.color ? "#ffffff" : look?.color || (isLink ? p.link : p.text);
     const side = look?.h === "left" || look?.h === "right" || look?.h === "center" ? look.h : kind === 1 ? "right" : kind === 3 || kind === 4 ? "center" : "left";
     const tw = ctx.measureText(t).width;
     const fits = tw <= cw - 2 * PAD;
@@ -1179,16 +1318,16 @@ export class Grid {
     ctx.rect(x + 1, y + 1, cw - 1, rh - 1);
     ctx.clip();
     ctx.fillText(t, tx, mid);
-    if (look?.u || look?.strike) {
+    if (look?.u || look?.strike || isLink) {
       const left = align === "right" ? tx - tw : align === "center" ? tx - tw / 2 : tx;
       ctx.strokeStyle = ctx.fillStyle;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      if (look.u) {
+      if (look?.u || isLink) {
         ctx.moveTo(left, Math.round(mid + 7) + 0.5);
         ctx.lineTo(left + tw, Math.round(mid + 7) + 0.5);
       }
-      if (look.strike) {
+      if (look?.strike) {
         ctx.moveTo(left, Math.round(mid - 1) + 0.5);
         ctx.lineTo(left + tw, Math.round(mid - 1) + 0.5);
       }
@@ -1223,7 +1362,20 @@ export class Grid {
       ctx.lineWidth = 1;
       ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, w - 1, h - 1);
       if (info && !(this.editing && this.editing.row === m.r0 && this.editing.col === m.c0)) this.paintText(info.b, info.i, m.r0, m.c0, x, y, w, h);
+      if (this.notes.has(m.r0 * MAX_COLS + m.c0)) this.paintNoteMark(x + w, y);
     }
+  }
+
+  /** The little red triangle in the top right corner of a cell that has a note. */
+  private paintNoteMark(right: number, top: number): void {
+    const { ctx } = this;
+    ctx.fillStyle = "#d32f2f";
+    ctx.beginPath();
+    ctx.moveTo(right - 7, top + 1);
+    ctx.lineTo(right - 1, top + 1);
+    ctx.lineTo(right - 1, top + 7);
+    ctx.closePath();
+    ctx.fill();
   }
 
   /** An icon (or a row of rating symbols) at the left of a cell. */

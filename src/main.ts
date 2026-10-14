@@ -2,7 +2,8 @@ import "./style.css";
 import type { ChartDef, ChartKind } from "./chartdraw";
 import { ask, askText, form, info, showMenu } from "./dialog";
 import { Engine, type Look, type SheetInfo, type TableInfo } from "./engine";
-import { Grid } from "./grid";
+import { type FloatRef, Grid } from "./grid";
+import { type Anchor, type Link, type PictureInfo, cleanAddress, cleanLocation, looksLikeLink, splitLocation } from "./extras";
 import { ROW_SCALE } from "./layoutops";
 import { createFilterUi } from "./filterui";
 import { openPrint } from "./printing";
@@ -674,10 +675,16 @@ function onKey(e: KeyboardEvent): void {
     if (key === "s") return handled(() => void save(e.shiftKey));
     if (key === "o") return handled(() => void pickAndOpen());
     if (key === "p" && !e.shiftKey) return handled(showPrint);
+    if (key === "k" && !e.shiftKey && !inField) return handled(() => void linkDialog());
     if (key === "n" && !e.shiftKey) return handled(() => void newBook());
     if (key === "/" || key === "?") return handled(showKeys);
     if (key === "f" && !e.shiftKey) return handled(() => openFind(false));
     if (key === "h" && (e.shiftKey || e.ctrlKey)) return handled(() => openFind(true));
+  }
+  if (e.key === "F2" && e.shiftKey && !inField && !document.querySelector("dialog[open]")) {
+    e.preventDefault();
+    void noteDialog();
+    return;
   }
   if (e.key === "F1") {
     e.preventDefault();
@@ -843,11 +850,11 @@ async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void>
       return act(() => grid.select(grid.step(grid.anchor, -grid.pageRows(), 0), e.shiftKey));
     case "Delete":
     case "Backspace":
-      if (grid.chartIndex !== null) return act(() => deleteChart(grid.chartIndex!));
+      if (grid.selectedFloat !== null) return act(() => deleteFloat(grid.selectedFloat!));
       return act(clearCells);
     case "Escape":
       return act(() => {
-        grid.selectChart(null);
+        grid.selectFloat(null);
         grid.setMarker(null);
         clipCut = null;
       });
@@ -905,6 +912,11 @@ function contextMenu(x: number, y: number): void {
         ]
       : []),
     ...(merged ? [{ separator: true }, { label: "Unmerge cells", run: () => void mergeCells("unmerge") }] : []),
+    { separator: true },
+    ...(grid.linkAt(r.r0, r.c0) ? [{ label: "Open link", hint: isMac ? "⌘-click" : "Ctrl-click", run: () => void followLink(grid.linkAt(r.r0, r.c0)!) }] : []),
+    { label: grid.linkAt(r.r0, r.c0) ? "Edit link…" : "Link…", hint: "⌘K", run: () => void linkDialog() },
+    { label: grid.noteAt(r.r0, r.c0) !== undefined ? "Edit note…" : "New note…", hint: "⇧F2", run: () => void noteDialog() },
+    ...(grid.noteAt(r.r0, r.c0) !== undefined ? [{ label: "Delete note", run: () => void deleteNote() }] : []),
     ...(table
       ? [{ separator: true }, { label: `Table options (${table.name})…`, run: () => void tableOptions(table) }, { label: "Convert table to plain cells", run: () => void removeTable(table) }]
       : []),
@@ -1050,6 +1062,238 @@ async function openList(row: number, col: number, x: number, y: number): Promise
   }
 }
 
+// ----- links, notes and pictures -----
+
+const pictureBitmaps = new Map<string, ImageBitmap>();
+const pictureLoading = new Set<string>();
+let latestPictures: { sheet: number; infos: PictureInfo[] } = { sheet: 0, infos: [] };
+
+const pictureKey = (sheet: number, i: number, info: PictureInfo) => `${sheet}:${i}:${info.key}`;
+
+/** Puts the pictures of the sheet on the grid, and decodes the ones that are not decoded yet. */
+function showPictures(sheet: number, infos: PictureInfo[]): void {
+  latestPictures = { sheet, infos };
+  const live = new Set(infos.map((p, i) => pictureKey(sheet, i, p)));
+  for (const [k, b] of pictureBitmaps) {
+    if (!live.has(k)) {
+      b.close();
+      pictureBitmaps.delete(k);
+    }
+  }
+  const apply = () => grid.setPictures(latestPictures.infos.map((info, i) => ({ info, bitmap: pictureBitmaps.get(pictureKey(latestPictures.sheet, i, info)) ?? null })));
+  apply();
+  infos.forEach((info, i) => {
+    const k = pictureKey(sheet, i, info);
+    if (pictureBitmaps.has(k) || pictureLoading.has(k)) return;
+    pictureLoading.add(k);
+    void engine
+      .pictureData(sheet, i)
+      .then((data) => createImageBitmap(new Blob([data as BlobPart], { type: `image/${info.format}` })))
+      .then((bmp) => {
+        if (latestPictures.sheet !== sheet || pictureKey(sheet, i, latestPictures.infos[i] ?? info) !== k) {
+          bmp.close();
+          return;
+        }
+        pictureBitmaps.set(k, bmp);
+        apply();
+      })
+      .catch(() => say(`The picture “${info.name}” could not be shown (its data may be damaged).`, true))
+      .finally(() => pictureLoading.delete(k));
+  });
+}
+
+async function moveFloat(ref: FloatRef, anchor: Anchor): Promise<void> {
+  if (ref.kind === "chart") {
+    const list = await engine.charts(active);
+    const def = list[ref.index]?.def;
+    if (def) await run(() => engine.saveChart(active, ref.index, { ...def, ...anchor }));
+  } else {
+    const info = latestPictures.infos[ref.index];
+    if (info) await run(() => engine.setPicturePlace(active, ref.index, { name: info.name, description: info.description, format: info.format, ...anchor }));
+  }
+}
+
+async function deleteFloat(ref: FloatRef): Promise<void> {
+  if (ref.kind === "chart") await deleteChart(ref.index);
+  else await deletePicture(ref.index);
+}
+
+async function deletePicture(index: number): Promise<void> {
+  grid.selectFloat(null);
+  await run(() => engine.removePicture(active, index), "Picture deleted. Undo brings it back.");
+}
+
+async function pictureText(index: number): Promise<void> {
+  const info = latestPictures.infos[index];
+  if (!info) return;
+  const v = await form("Picture", ["A short description, for people who use a screen reader."], [{ key: "d", label: "Description", type: "text", value: info.description }], "OK");
+  if (!v) return;
+  const { name, format } = info;
+  await run(() => engine.setPicturePlace(active, index, { ...info, name, format, description: String(v.d) }), "Picture description saved.");
+}
+
+const MAX_PICTURE = 15 * 1024 * 1024;
+
+/** The format of image bytes by their first bytes, or null when they are another kind of image. */
+function sniff(b: Uint8Array): "png" | "jpeg" | "gif" | null {
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "png";
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpeg";
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return "gif";
+  return null;
+}
+
+async function addPictureFile(file: File): Promise<void> {
+  if (file.size > MAX_PICTURE) {
+    say("That picture is too big (the limit is 15 MB).", true);
+    return;
+  }
+  if (grid.isEditing) grid.commit();
+  try {
+    let bytes = new Uint8Array(await file.arrayBuffer());
+    let format = sniff(bytes);
+    const bmp = await createImageBitmap(new Blob([bytes as BlobPart], { type: file.type }));
+    let converted = false;
+    if (!format) {
+      // another kind of image (WebP, BMP, AVIF…): files only keep PNG, JPEG and GIF, so it is saved as a PNG
+      const canvas = document.createElement("canvas");
+      canvas.width = bmp.width;
+      canvas.height = bmp.height;
+      canvas.getContext("2d")?.drawImage(bmp, 0, 0);
+      const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, "image/png"));
+      if (!blob) throw new Error("This image could not be converted.");
+      bytes = new Uint8Array(await blob.arrayBuffer());
+      format = "png";
+      converted = true;
+    }
+    const k = Math.min(1, 480 / bmp.width, 360 / bmp.height);
+    const w = Math.max(8, Math.round(bmp.width * k));
+    const h = Math.max(8, Math.round(bmp.height * k));
+    bmp.close();
+    const { row, col } = grid.anchor;
+    const place = { name: file.name.replace(/\.[^.]+$/, "") || "Picture", description: "", format, ...grid.anchorAt(row, col, w, h) };
+    let index = -1;
+    await run(async () => {
+      index = await engine.addPicture(active, place, bytes);
+    }, converted ? "Picture added (it was converted to PNG). Drag it to move it, drag its corner to resize it." : "Picture added. Drag it to move it, drag its corner to resize it.");
+    if (index >= 0) {
+      await refreshObjects();
+      grid.selectFloat({ kind: "picture", index });
+    }
+  } catch (e) {
+    say(`That file could not be used as a picture: ${message(e)}`, true);
+  }
+}
+
+async function linkDialog(): Promise<void> {
+  if (grid.isEditing) grid.commit();
+  const r = sel();
+  const { row, col } = grid.anchor;
+  const existing = grid.linkAt(row, col);
+  const single = r.r0 === r.r1 && r.c0 === r.c1;
+  const shown = single ? await engine.content(active, row, col) : "";
+  const kinds: [string, string][] = [["web", "A web page, e-mail address or phone number"], ["doc", "A place in this workbook"]];
+  if (existing) kinds.push(["none", "No link (remove it)"]);
+  const v = await form(existing ? "Edit link" : "Link", [single ? "" : `The link is put on all the cells of ${rangeName(r)}.`].filter(Boolean), [
+    { key: "kind", label: "Link to", type: "select", value: existing && existing.location && !existing.target ? "doc" : "web", options: kinds },
+    { key: "to", label: "Address, or place", type: "text", value: existing ? existing.target || existing.location : "" },
+    ...(single ? [{ key: "text", label: "Text to show", type: "text" as const, value: existing?.display || shown }] : []),
+    { key: "tip", label: "Hint when you point at it", type: "text", value: existing?.tooltip ?? "" },
+  ], "OK");
+  if (!v) return;
+  const range = rangeName(r);
+  if (v.kind === "none") {
+    await run(() => engine.setLink(active, range, null), "Link removed.");
+    return;
+  }
+  const to = String(v.to);
+  const link: Link = { cellRef: "", target: "", location: "", display: single ? String(v.text) : "", tooltip: String(v.tip) };
+  if (v.kind === "doc") {
+    const loc = cleanLocation(to);
+    if (!loc) {
+      say("Type a place such as B3 or Sheet2!B3.", true);
+      return;
+    }
+    link.location = loc;
+  } else {
+    const url = cleanAddress(to);
+    if (!url) {
+      say("That is not an address that can be linked to. Use a web address, an e-mail address, or mailto:, tel: and http(s): links. (Links that run code are not allowed.)", true);
+      return;
+    }
+    link.target = url;
+  }
+  const text = single ? String(v.text).trim() : "";
+  await run(async () => {
+    if (single && (text !== shown.trim() || shown === "")) await engine.set(active, row, col, text || link.target || link.location);
+    await engine.setLink(active, range, { ...link, display: text || link.target || link.location });
+  }, `Link saved. ${isMac ? "⌘-click" : "Ctrl-click"} the cell to follow it.`);
+}
+
+async function followLink(link: Link): Promise<void> {
+  if (link.target) {
+    const url = cleanAddress(link.target);
+    if (!url) {
+      say("This link points somewhere that is not allowed, so it was not opened.", true);
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const { sheet, cell } = splitLocation(link.location);
+  let at = active;
+  if (sheet !== null) {
+    at = sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase());
+    if (at < 0) {
+      say(`The link points to the sheet “${sheet}”, which does not exist.`, true);
+      return;
+    }
+  }
+  const c = parseCell(cell);
+  if (!c) {
+    say("The link points to a place that does not exist.", true);
+    return;
+  }
+  if (at !== active) await showSheet(at);
+  grid.select(c);
+  grid.focus();
+}
+
+async function noteDialog(): Promise<void> {
+  if (grid.isEditing) grid.commit();
+  const { row, col } = grid.anchor;
+  const name = cellName(row, col);
+  const existing = grid.noteAt(row, col);
+  const v = await form(existing === undefined ? "New note" : "Edit note", [`A note on ${name}. Leave it empty to delete the note.`], [{ key: "text", label: "", type: "area", value: existing ?? "" }], "OK");
+  if (!v) return;
+  const text = String(v.text);
+  await run(() => engine.setNote(active, name, text, ""), text === "" ? "Note deleted. Undo brings it back." : "Note saved. Point at the red corner of the cell to read it.");
+}
+
+async function deleteNote(): Promise<void> {
+  const { row, col } = grid.anchor;
+  await run(() => engine.setNote(active, cellName(row, col), "", ""), "Note deleted. Undo brings it back.");
+}
+
+let noteTip: HTMLElement | null = null;
+let noteTimer = 0;
+/** Shows the note of the cell under the pointer after a short wait; null hides it. */
+function showNoteTip(text: string | null, x: number, y: number): void {
+  window.clearTimeout(noteTimer);
+  noteTip?.remove();
+  noteTip = null;
+  if (text === null) return;
+  noteTimer = window.setTimeout(() => {
+    const tip = document.createElement("div");
+    tip.className = "note-tip";
+    tip.setAttribute("role", "tooltip");
+    tip.textContent = text;
+    document.body.append(tip);
+    tip.style.left = `${Math.max(4, Math.min(x + 14, window.innerWidth - tip.offsetWidth - 4))}px`;
+    tip.style.top = `${Math.max(4, Math.min(y + 14, window.innerHeight - tip.offsetHeight - 4))}px`;
+    noteTip = tip;
+  }, 350);
+}
+
 // ----- charts, tables and pivot tables -----
 
 let tables: TableInfo[] = [];
@@ -1057,8 +1301,10 @@ let tables: TableInfo[] = [];
 async function refreshObjects(): Promise<void> {
   const sheet = active;
   try {
-    const [charts, t, rules, lay] = await Promise.all([engine.charts(sheet), engine.tables(sheet), engine.validations(sheet), engine.layout(sheet, 512)]);
+    const [charts, t, rules, lay, links, notes, pics] = await Promise.all([engine.charts(sheet), engine.tables(sheet), engine.validations(sheet), engine.layout(sheet, 512), engine.links(sheet), engine.notes(sheet), engine.pictures(sheet)]);
     if (sheet !== active) return;
+    grid.setLinksAndNotes(links, notes);
+    showPictures(sheet, pics);
     const rows = new Map<number, number>();
     for (const [r, h] of lay.heights) rows.set(r, h === 0 ? 0 : Math.max(2, Math.round(h * ROW_SCALE)));
     grid.setLayout(rows, lay.frozen, lay.merges);
@@ -1116,12 +1362,12 @@ async function makeChart(kind: ChartKind): Promise<void> {
   }, "Chart added next to your data. Drag it to move it, drag its corner to resize it, double-click to edit it.");
   if (index >= 0) {
     await refreshObjects();
-    grid.selectChart(index);
+    grid.selectFloat({ kind: "chart", index });
   }
 }
 
 async function deleteChart(index: number): Promise<void> {
-  grid.selectChart(null);
+  grid.selectFloat(null);
   await run(() => engine.removeChart(active, index), "Chart deleted. Undo brings it back.");
   await refreshObjects();
 }
@@ -1275,18 +1521,35 @@ function setup(): void {
       void engine.setWidth(active, c0, c1, width).then(() => setDirty(true));
     },
     contextMenu,
-    chartSelected() {},
-    chartMoved(index, def) {
-      void run(() => engine.saveChart(active, index, def));
+    floatSelected() {},
+    floatMoved(ref, anchor) {
+      void moveFloat(ref, anchor);
     },
-    chartMenu(index, x, y) {
-      showMenu(x, y, [
-        { label: "Edit chart…", run: () => void editChart(index) },
-        { label: "Delete chart", hint: "⌫", run: () => void deleteChart(index) },
-      ], "Chart");
+    floatMenu(ref, x, y) {
+      showMenu(x, y, ref.kind === "chart"
+        ? [
+            { label: "Edit chart…", run: () => void editChart(ref.index) },
+            { label: "Delete chart", hint: "⌫", run: () => void deleteChart(ref.index) },
+          ]
+        : [
+            { label: "Description for screen readers…", run: () => void pictureText(ref.index) },
+            { label: "Delete picture", hint: "⌫", run: () => void deletePicture(ref.index) },
+          ], ref.kind === "chart" ? "Chart" : "Picture");
     },
-    chartOpen(index) {
-      void editChart(index);
+    floatOpen(ref) {
+      if (ref.kind === "chart") void editChart(ref.index);
+      else void pictureText(ref.index);
+    },
+    openLink(link) {
+      void followLink(link);
+    },
+    noteHover(text, x, y) {
+      showNoteTip(text, x, y);
+    },
+    entered(cell, input) {
+      const url = looksLikeLink(input);
+      if (!url || grid.linkAt(cell.row, cell.col)) return;
+      void run(() => engine.setLink(active, cellName(cell.row, cell.col), { cellRef: "", target: url, location: "", display: input.trim(), tooltip: "" }));
     },
     filterButton(col, x, y) {
       void filters.open(col, x, y);
@@ -1383,6 +1646,15 @@ function setup(): void {
   click("v-showrows", () => hide("row", false));
   click("v-hidecols", () => hide("col", true));
   click("v-showcols", () => hide("col", false));
+  click("s-link", linkDialog);
+  click("s-note", noteDialog);
+  click("s-picture", () => $<HTMLInputElement>("pic-input").click());
+  $<HTMLInputElement>("pic-input").addEventListener("change", (e) => {
+    const input = e.target as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = "";
+    if (f) void addPictureFile(f);
+  });
   click("s-chart", () => chartMenu());
   click("s-table", makeTable);
   click("s-pivot", makePivot);
@@ -1453,7 +1725,9 @@ function setup(): void {
   window.addEventListener("drop", (e) => {
     e.preventDefault();
     const f = e.dataTransfer?.files[0];
-    if (f) void openFile(f);
+    if (!f) return;
+    if (f.type.startsWith("image/")) void addPictureFile(f);
+    else void openFile(f);
   });
   $<HTMLInputElement>("file-input").addEventListener("change", (e) => {
     const input = e.target as HTMLInputElement;
@@ -1506,7 +1780,16 @@ async function start(): Promise<void> {
         { label: "Restore it", value: "yes", primary: true },
       ]);
       if (r === "yes") {
-        await show(await engine.restore(saved.bytes), { name: saved.name, handle: null, dirty: true });
+        let opened;
+        try {
+          opened = await engine.restore(saved.bytes);
+        } catch {
+          // a backup made by an older version of the program may not be readable by this one
+          await clearBackup();
+          say("The backup could not be read (it was made by an older version of this program), so it was removed.", true);
+          return;
+        }
+        await show(opened, { name: saved.name, handle: null, dirty: true });
         say(`Restored unsaved work from ${when}. Save it to keep it.`);
       } else await clearBackup();
     }

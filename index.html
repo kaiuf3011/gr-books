@@ -85,6 +85,10 @@
         <button id="s-date" title="Put today's date in the cell (⌘;)">Today's date</button>
         <button id="s-time" title="Put the time now in the cell (⇧⌘;)">Time now</button>
         <span class="sep"></span>
+        <button id="s-link" title="Link the cell to a web page, an e-mail address or a place in the workbook (⌘K)">Link…</button>
+        <button id="s-note" title="Add or edit a note on the cell (⇧F2)">Note</button>
+        <button id="s-picture" title="Put a picture (PNG, JPEG, GIF or another image) on the sheet">Picture…</button>
+        <span class="sep"></span>
         <button id="s-chart" title="Make a chart of the selected cells">Chart ▾</button>
         <button id="s-table" title="Turn the selected cells into a table (first row = headings)">Table</button>
         <button id="s-pivot" title="Summarise the selected cells in a pivot table on a new sheet">Pivot table</button>
@@ -142,6 +146,7 @@
         <span id="summary" class="summary"></span>
       </footer>
     </div>
+    <input id="pic-input" type="file" accept="image/*" hidden />
     <input id="file-input" type="file" accept=".xlsx,.xlsm,.csv,.tsv,.txt" hidden />
     <noscript>GR Sheet needs JavaScript. Nothing is sent anywhere; everything stays in your browser.</noscript>
     <script type="module" src="/src/main.ts"></script>

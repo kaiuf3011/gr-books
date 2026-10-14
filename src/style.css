@@ -12,6 +12,7 @@
   --header-text: #4b535b;
   --header-active: #dff0e6;
   --error: #c62828;
+  --link: #0563c1;
   --btn-bg: #ffffff;
   --btn-hover: #eef3f0;
   --warn-bg: #fff6dd;
@@ -30,6 +31,7 @@
     --header-text: #b5bdc4;
     --header-active: #1f3a2e;
     --error: #ff8a80;
+    --link: #6cb0ff;
     --btn-bg: #272b2f;
     --btn-hover: #31373b;
     --warn-bg: #3b3420;
@@ -608,4 +610,32 @@ dialog.print-dialog[open] {
 }
 .form-row[hidden] {
   display: none;
+}
+
+.form-row.area {
+  grid-template-columns: 1fr;
+}
+.form-row textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+  background: var(--btn-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px;
+}
+.note-tip {
+  position: fixed;
+  z-index: 40;
+  max-width: 280px;
+  padding: 6px 8px;
+  background: #ffffe1;
+  color: #1f2328;
+  border: 1px solid #b5b58a;
+  border-radius: 3px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
 }
