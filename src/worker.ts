@@ -186,6 +186,16 @@ const ops: Record<string, (...a: never[]) => unknown> = {
     if (direction === "rows") m().autoFillRows(area(sheet, r), to + 1);
     else m().autoFillColumns(area(sheet, r), to + 1);
   },
+  /** Which of these function names this engine knows (a name it does not know gives #NAME?). */
+  supportedFunctions: (names: string[]) => {
+    const scratch = new Model("probe", "en", "UTC", "en");
+    const known = names.filter((n) => {
+      scratch.setUserInput(0, 1, 1, `=${n}()`);
+      return scratch.getFormattedCellValue(0, 1, 1) !== "#NAME?";
+    });
+    scratch.free();
+    return known;
+  },
   freeze: (sheet: number, rows: number, cols: number) => m().setFrozen(sheet, rows, cols),
   frozen: (sheet: number) => ({ rows: m().getFrozenRowsCount(sheet), cols: m().getFrozenColumnsCount(sheet) }),
   copy: (sheet: number, r: Range) => {

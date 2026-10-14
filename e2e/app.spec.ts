@@ -656,3 +656,35 @@ test("paste special pastes only the values, or turns the cells on their side", a
   await expect(page.locator("#formula")).toHaveValue("=F2*2"); // relative references move with the cell, as in an ordinary paste
   expect(problems).toEqual([]);
 });
+
+test("typing a formula suggests function names and shows the arguments", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await cell(page, 0, 0);
+  await page.keyboard.type("=vlo");
+  const pop = page.locator(".sg-pop");
+  await expect(pop).toBeVisible();
+  await expect(pop.locator(".sg-item").first()).toContainText("VLOOKUP");
+  // Escape closes the list first and keeps the edit
+  await page.keyboard.press("Escape");
+  await expect(pop).toHaveCount(0);
+  await expect(page.locator(".grid-editor")).toBeVisible();
+  await page.keyboard.type("o");
+  await expect(pop).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".grid-editor")).toHaveValue("=VLOOKUP(");
+  await expect(page.locator(".sg-hint")).toContainText("VLOOKUP(lookup, table, column, [exact])");
+  await expect(page.locator(".sg-hint b")).toHaveText("lookup");
+  await page.keyboard.type("A1,");
+  await expect(page.locator(".sg-hint b")).toHaveText("table");
+  // the arrows choose, Enter takes the suggestion instead of ending the edit
+  await page.locator(".grid-editor").fill("=su");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".grid-editor")).toHaveValue(/^=SUM[A-Z]*\($/);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".grid-editor")).toBeHidden();
+  expect(problems).toEqual([]);
+});

@@ -645,3 +645,51 @@ dialog.print-dialog[open] {
   pointer-events: none;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
 }
+
+.sg-pop,
+.sg-hint {
+  position: fixed;
+  z-index: 50;
+  background: var(--bar-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  font-size: 12px;
+}
+.sg-pop {
+  min-width: 300px;
+  max-width: min(520px, 94vw);
+  padding: 3px;
+}
+.sg-item {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sg-item b {
+  min-width: 96px;
+}
+.sg-item span {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sg-item.on {
+  background: var(--header-active);
+}
+.sg-hint {
+  padding: 4px 10px;
+  max-width: min(640px, 94vw);
+}
+.sg-hint b {
+  color: var(--accent);
+}
+.sg-hint small {
+  display: block;
+  color: var(--muted);
+}

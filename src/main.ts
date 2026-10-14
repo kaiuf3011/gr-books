@@ -6,6 +6,8 @@ import { type FloatRef, Grid } from "./grid";
 import { type Anchor, type Link, type PictureInfo, cleanAddress, cleanLocation, looksLikeLink, splitLocation } from "./extras";
 import { ROW_SCALE } from "./layoutops";
 import { textHeight, wrapLines } from "./wrap";
+import { FUNCTION_DOCS, type FunctionDoc } from "./functions";
+import { attachSuggest } from "./suggestui";
 import { createFilterUi } from "./filterui";
 import { openPrint } from "./printing";
 import { createRulesUi } from "./rulesui";
@@ -1639,6 +1641,14 @@ function setup(): void {
   });
   grid.linked = $("formula");
   const editor = grid.editor;
+  // function names are suggested while a formula is typed (in the cell or in the formula bar), once the engine has said which it knows
+  let functionDocs: FunctionDoc[] = FUNCTION_DOCS;
+  void engine.supportedFunctions(FUNCTION_DOCS.map((d) => d.name)).then((known) => {
+    const set = new Set(known);
+    functionDocs = FUNCTION_DOCS.filter((d) => set.has(d.name));
+  }).catch(() => undefined);
+  attachSuggest(editor, () => functionDocs);
+  attachSuggest($<HTMLInputElement>("formula"), () => functionDocs);
   editor.addEventListener("input", () => ($<HTMLInputElement>("formula").value = editor.value));
   $<HTMLInputElement>("formula").addEventListener("input", (e) => {
     if (grid.isEditing) editor.value = (e.target as HTMLInputElement).value;

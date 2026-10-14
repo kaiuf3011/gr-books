@@ -40,6 +40,13 @@ A spreadsheet that runs entirely in your browser and installs like an app. No se
 
 
 
+## Everyday editing
+
+- **Wrap text** (Home ▸ Wrap) breaks long text onto several lines inside the cell, and the rows grow to hold it (also when you type into a wrapped cell). Top, Middle and Bottom set where text sits in a tall cell. Double-click the line under a row number to fit that row to its text.
+- **Fill handle:** drag the small square at the bottom right corner of the selection to continue a series (numbers, weekdays, months, dates, formulas) down, up, right or left. A dashed outline shows where it will go; Undo takes it back in one step.
+- **Paste special** (Home ▸ Paste special, ⌃⌘V, or right-click): values only, formulas only, formats only, values and number formats, or transposed. It works on what you copied inside this workbook.
+- **Formula suggestions:** while you type a formula (in the cell or the formula bar), function names are suggested (↑ ↓ to choose, Tab or Enter to take one, Esc to close the list), and a line under the cell shows the function's arguments with the one you are typing in green. About 190 common functions have a description; the engine knows more, and any function works when typed in full.
+
 ## Charts, tables and pivot tables
 
 - **Charts** (Insert ▸ Chart): column, bar, line, area, pie, doughnut and scatter, made from the selected cells (the first row is read as series names and the first column of text as labels). The chart is drawn on the grid and follows the cells. Drag it to move it, drag its corner to resize it, double-click it (or right-click ▸ Edit chart) for the title, axis titles, legend, stacking and number labels, press Delete to remove it. Saved in `.xlsx` as a native chart. Not editable on screen: the cell ranges of each series and their colours (the engine keeps them from a file).
