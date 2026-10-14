@@ -36,6 +36,7 @@
         <button type="button" role="tab" data-tab="home" aria-selected="true" aria-controls="tab-home">Home</button>
         <button type="button" role="tab" data-tab="insert" aria-selected="false" aria-controls="tab-insert">Insert</button>
         <button type="button" role="tab" data-tab="data" aria-selected="false" aria-controls="tab-data">Data</button>
+        <button type="button" role="tab" data-tab="view" aria-selected="false" aria-controls="tab-view">View</button>
       </div>
 
       <div id="tab-home" class="toolbar ribbon-panel" role="tabpanel" aria-label="Home">
@@ -66,6 +67,7 @@
         <span class="sep"></span>
         <button id="f-border" title="Borders: thin lines round the selected cells">⊞ Borders ▾</button>
         <button id="f-clear" title="Remove formatting from the selected cells">Clear formats</button>
+        <button id="f-merge" title="Join the selected cells into one, or split them again">Merge ▾</button>
         <button id="f-cf" title="Colour cells by rules: highlight, data bars, colour scales, icons">Conditional formatting ▾</button>
         <button id="f-sum" title="AutoSum: add up the numbers above or to the left (⌥=)">Σ AutoSum</button>
       </div>
@@ -95,6 +97,17 @@
         <button id="d-valid" title="Limit what can be typed into the selected cells, or give them a list to pick from">Data validation…</button>
         <span class="sep"></span>
         <button id="d-pivot" title="Calculate the pivot tables of this sheet again from their source cells">Refresh pivot tables</button>
+      </div>
+
+      <div id="tab-view" class="toolbar ribbon-panel" role="tabpanel" aria-label="View" hidden>
+        <button id="v-freeze" title="Keep rows and columns in view while you scroll">Freeze panes ▾</button>
+        <span class="sep"></span>
+        <button id="v-rowh" title="Set the height of the selected rows">Row height…</button>
+        <button id="v-colw" title="Set the width of the selected columns">Column width…</button>
+        <button id="v-hiderows" title="Hide the selected rows (⌃9)">Hide rows</button>
+        <button id="v-showrows" title="Show hidden rows in or next to the selection (⇧⌃9)">Show rows</button>
+        <button id="v-hidecols" title="Hide the selected columns (⌃0)">Hide columns</button>
+        <button id="v-showcols" title="Show hidden columns in or next to the selection (⇧⌃0)">Show columns</button>
       </div>
 
       <section id="findbar" class="findbar" hidden role="search" aria-label="Find and replace">

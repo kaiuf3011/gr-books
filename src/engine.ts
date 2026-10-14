@@ -1,5 +1,6 @@
 // The page's side of the calculation engine: every call is sent to a Web Worker, which holds the workbook.
 import type { ChartDef, ChartKind, SeriesData } from "./chartdraw";
+import type { Layout } from "./layoutops";
 import type { PivotLayout } from "./pivot";
 import type { CfRuleInput, CfView, Validation, ValidationResult } from "./rules";
 import type { Range } from "./refs";
@@ -143,6 +144,12 @@ export class Engine {
   fields = (sheet: number, r: Range) => this.call<string[]>("fields", sheet, r);
   makePivot = (sheet: number, r: Range, layout: PivotLayout) => this.call<number>("makePivot", sheet, r, layout);
   refreshPivots = (sheet: number) => this.call<number>("refreshPivots", sheet);
+  layout = (sheet: number, columns: number) => this.call<Layout>("layout", sheet, columns);
+  setRowsHeight = (sheet: number, r0: number, r1: number, height: number) => this.call<void>("setRowsHeight", sheet, r0, r1, height);
+  hideRows = (sheet: number, r0: number, r1: number, hidden: boolean) => this.call<void>("hideRows", sheet, r0, r1, hidden);
+  hideCols = (sheet: number, c0: number, c1: number, hidden: boolean) => this.call<void>("hideCols", sheet, c0, c1, hidden);
+  merge = (sheet: number, r: Range) => this.call<void>("merge", sheet, r);
+  unmerge = (sheet: number, r: Range) => this.call<void>("unmerge", sheet, r);
   cfList = (sheet: number) => this.call<CfView[]>("cfList", sheet);
   cfAdd = (sheet: number, range: string, rule: CfRuleInput) => this.call<void>("cfAdd", sheet, range, rule);
   cfUpdate = (sheet: number, index: number, range: string, rule: CfRuleInput) => this.call<void>("cfUpdate", sheet, index, range, rule);

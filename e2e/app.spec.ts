@@ -254,3 +254,71 @@ test("conditional formatting is drawn, and data validation limits what is typed"
   await expect(page.locator("#formula")).toHaveValue("7");
   expect(problems).toEqual([]);
 });
+
+test("frozen panes, merged cells, row heights and hidden rows", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    let t = "Name\tA\tB";
+    for (let i = 1; i <= 60; i++) t += `\nRow${i}\t${i}\t${i * 2}`;
+    const dt = new DataTransfer();
+    dt.setData("text/plain", t);
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator("#namebox")).toHaveValue("A1:C61");
+
+  // freeze row 1 and column A
+  await goTo(page, "B2");
+  await page.locator('[data-tab="view"]').click();
+  await page.locator("#v-freeze").click();
+  await page.getByRole("menuitem", { name: /Freeze panes above/ }).click();
+  await expect(page.locator("#status")).toContainText("Frozen: 1 row and 1 column");
+  const before = await page.locator("canvas.grid-canvas").evaluate((c) => (c as HTMLCanvasElement).toDataURL().length);
+  await page.locator(".grid-scroller").evaluate((el) => (el.scrollTop = 300));
+  await expect.poll(() => page.locator("canvas.grid-canvas").evaluate((c) => (c as HTMLCanvasElement).toDataURL().length)).not.toBe(before);
+  await page.locator("#v-freeze").click();
+  await page.getByRole("menuitem", { name: "Unfreeze panes" }).click();
+  await expect(page.locator("#status")).toContainText("unfrozen");
+
+  // hide two rows with the keyboard; moving down skips them; show them again
+  await page.locator(".grid-scroller").evaluate((el) => (el.scrollTop = 0));
+  await goTo(page, "A3:A4");
+  await page.locator(".grid-scroller").focus();
+  await page.keyboard.press("Control+9");
+  await expect(page.locator("#status")).toContainText("Hid the rows");
+  await goTo(page, "A2");
+  await page.locator(".grid-scroller").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator("#namebox")).toHaveValue("A5");
+  await goTo(page, "A2:A5");
+  await page.keyboard.press("Control+Shift+9");
+  await expect(page.locator("#status")).toContainText("Showed");
+  await goTo(page, "A2");
+  await page.locator(".grid-scroller").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator("#namebox")).toHaveValue("A3");
+
+  // row height by dialog, merge, and arrow keys treat a merged range as one cell
+  await goTo(page, "A8");
+  await page.locator("#v-rowh").click();
+  await page.locator("dialog.form input[type=text]").fill("60");
+  await page.getByRole("button", { name: "OK" }).click();
+  await expect(page.locator("#status")).toContainText("Row height set to 60");
+  await goTo(page, "B10:C10");
+  await page.locator('[data-tab="home"]').click();
+  await page.locator("#f-merge").click();
+  await page.getByRole("menuitem", { name: "Merge cells", exact: true }).click();
+  await page.getByRole("button", { name: "Merge", exact: true }).click();
+  await expect(page.locator("#status")).toContainText("Cells merged");
+  await goTo(page, "B10");
+  await page.locator(".grid-scroller").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#namebox")).toHaveValue("D10");
+  await goTo(page, "B10");
+  await page.locator("#f-merge").click();
+  await page.getByRole("menuitem", { name: "Unmerge cells" }).click();
+  await expect(page.locator("#status")).toContainText("unmerged");
+  expect(problems).toEqual([]);
+});

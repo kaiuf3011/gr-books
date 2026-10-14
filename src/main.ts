@@ -3,6 +3,7 @@ import type { ChartDef, ChartKind } from "./chartdraw";
 import { ask, askText, form, info, showMenu } from "./dialog";
 import { Engine, type Look, type SheetInfo, type TableInfo } from "./engine";
 import { Grid } from "./grid";
+import { ROW_SCALE } from "./layoutops";
 import { createRulesUi } from "./rulesui";
 import { AGGREGATES, type Aggregate } from "./pivot";
 import { setupPwa } from "./pwa";
@@ -324,7 +325,7 @@ async function changed(): Promise<void> {
   grid.invalidate();
   void refreshBar();
   void refreshSummary();
-  void refreshObjects();
+  await refreshObjects();
 }
 
 async function run(f: () => Promise<unknown>, doneMessage?: string): Promise<void> {
@@ -737,9 +738,12 @@ async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void>
       } catch {
         next = from;
       }
-    } else next = { row: from.row + dr, col: from.col + dc };
+    } else next = grid.step(from, dr, dc);
     grid.select(next, extend);
   };
+  if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "Digit9" || e.code === "Digit0")) {
+    return act(() => hide(e.code === "Digit9" ? "row" : "col", !e.shiftKey));
+  }
   if (m && !e.altKey) {
     switch (key) {
       case "z":
@@ -814,9 +818,9 @@ async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void>
     case "ArrowRight":
       return void move(0, 1);
     case "Tab":
-      return act(() => grid.select({ row: grid.anchor.row, col: grid.anchor.col + (e.shiftKey ? -1 : 1) }));
+      return act(() => grid.select(grid.step(grid.anchor, 0, e.shiftKey ? -1 : 1)));
     case "Enter":
-      return act(() => (e.altKey ? undefined : grid.select({ row: grid.anchor.row + (e.shiftKey ? -1 : 1), col: grid.anchor.col })));
+      return act(() => (e.altKey ? undefined : grid.select(grid.step(grid.anchor, e.shiftKey ? -1 : 1, 0))));
     case "F2":
       return act(() => grid.startEdit(false));
     case "Home":
@@ -824,9 +828,9 @@ async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void>
     case "End":
       return;
     case "PageDown":
-      return act(() => grid.select({ row: grid.anchor.row + grid.pageRows(), col: grid.anchor.col }, e.shiftKey));
+      return act(() => grid.select(grid.step(grid.anchor, grid.pageRows(), 0), e.shiftKey));
     case "PageUp":
-      return act(() => grid.select({ row: grid.anchor.row - grid.pageRows(), col: grid.anchor.col }, e.shiftKey));
+      return act(() => grid.select(grid.step(grid.anchor, -grid.pageRows(), 0), e.shiftKey));
     case "Delete":
     case "Backspace":
       if (grid.chartIndex !== null) return act(() => deleteChart(grid.chartIndex!));
@@ -855,8 +859,9 @@ function showKeys(): void {
 
 async function refreshNameBox(): Promise<void> {
   const r = sel();
-  const merged = r.r0 === r.r1 && r.c0 === r.c1;
-  $<HTMLInputElement>("namebox").value = merged ? cellName(grid.anchor.row, grid.anchor.col) : rangeName(r);
+  const m = grid.mergeAt(r.r0, r.c0);
+  const single = (r.r0 === r.r1 && r.c0 === r.c1) || (m !== undefined && m.r0 === r.r0 && m.r1 === r.r1 && m.c0 === r.c0 && m.c1 === r.c1);
+  $<HTMLInputElement>("namebox").value = single ? cellName(grid.anchor.row, grid.anchor.col) : rangeName(r);
 }
 
 // ----- context menu -----
@@ -866,6 +871,7 @@ function contextMenu(x: number, y: number): void {
   const table = tableAtCursor();
   const rows = wholeRows(r);
   const cols = wholeColumns(r);
+  const merged = grid.mergeAt(r.r0, r.c0) !== undefined;
   showMenu(x, y, [
     { label: "Cut", hint: isMac ? "⌘X" : "Ctrl+X", run: () => void copy(true) },
     { label: "Copy", hint: isMac ? "⌘C" : "Ctrl+C", run: () => void copy(false) },
@@ -880,10 +886,112 @@ function contextMenu(x: number, y: number): void {
     { separator: true },
     { label: "Sort A to Z", run: () => void sort(true) },
     { label: "Sort Z to A", run: () => void sort(false) },
+    ...(rows || cols
+      ? [
+          { separator: true },
+          { label: rows ? "Row height…" : "Column width…", run: () => void (rows ? rowHeightDialog() : columnWidthDialog()) },
+          { label: rows ? "Hide rows" : "Hide columns", hint: rows ? "⌃9" : "⌃0", run: () => void hide(rows ? "row" : "col", true) },
+          { label: rows ? "Show hidden rows" : "Show hidden columns", hint: rows ? "⇧⌃9" : "⇧⌃0", run: () => void hide(rows ? "row" : "col", false) },
+        ]
+      : []),
+    ...(merged ? [{ separator: true }, { label: "Unmerge cells", run: () => void mergeCells("unmerge") }] : []),
     ...(table
       ? [{ separator: true }, { label: `Table options (${table.name})…`, run: () => void tableOptions(table) }, { label: "Convert table to plain cells", run: () => void removeTable(table) }]
       : []),
   ]);
+}
+
+// ----- frozen panes, merged cells, row heights, hidden rows and columns -----
+
+async function freezePanes(kind: "row" | "col" | "at" | "none"): Promise<void> {
+  const { row, col } = grid.anchor;
+  if (kind === "at" && row === 0 && col === 0) {
+    say("Select the cell below and to the right of what should stay in view first. For example, B2 keeps row 1 and column A in view.", true);
+    return;
+  }
+  const f = kind === "row" ? { rows: 1, cols: 0 } : kind === "col" ? { rows: 0, cols: 1 } : kind === "at" ? { rows: row, cols: col } : { rows: 0, cols: 0 };
+  await run(() => engine.freeze(active, f.rows, f.cols), kind === "none" ? "Panes unfrozen." : `Frozen: ${f.rows} row${f.rows === 1 ? "" : "s"} and ${f.cols} column${f.cols === 1 ? "" : "s"} stay in view while you scroll.`);
+}
+
+async function mergeCells(mode: "merge" | "center" | "across" | "unmerge"): Promise<void> {
+  const r = sel();
+  if (wholeRows(r) || wholeColumns(r)) {
+    say("Select a smaller range of cells to merge (not whole rows or columns).", true);
+    return;
+  }
+  if (mode === "unmerge") {
+    if (!(await engine.layout(active, 1)).merges.some((m) => m.r0 <= r.r1 && m.r1 >= r.r0 && m.c0 <= r.c1 && m.c1 >= r.c0)) {
+      say("There are no merged cells in the selection.", true);
+      return;
+    }
+    await run(() => engine.unmerge(active, r), "Cells unmerged.");
+    return;
+  }
+  if (r.r0 === r.r1 && r.c0 === r.c1) {
+    say("Select two or more cells to merge.", true);
+    return;
+  }
+  if (mode === "across" && r.c0 === r.c1) {
+    say("Merge across needs two or more columns.", true);
+    return;
+  }
+  const all = await engine.stats(active, r);
+  const first = await engine.stats(active, { r0: r.r0, c0: r.c0, r1: mode === "across" ? r.r1 : r.r0, c1: mode === "across" ? r.c0 : r.c0 });
+  if (all.count > first.count) {
+    const choice = await ask("Merge these cells?", ["Only the value in the top left cell is kept; the other values are removed. Undo brings them back."], [
+      { label: "Cancel", value: "no" },
+      { label: "Merge", value: "yes", primary: true },
+    ]);
+    if (choice !== "yes") return;
+  }
+  await run(async () => {
+    if (mode === "across") {
+      if (r.r1 - r.r0 > 2000) throw new Error("Select fewer rows to merge across.");
+      for (let row = r.r0; row <= r.r1; row++) await engine.merge(active, { ...r, r0: row, r1: row });
+    } else {
+      await engine.merge(active, r);
+      if (mode === "center") await engine.style(active, r, "alignment.horizontal", "center");
+    }
+  }, "Cells merged.");
+}
+
+async function askNumber(title: string, label: string, value: number, min: number, max: number): Promise<number | null> {
+  const v = await form(title, [], [{ key: "n", label, type: "text", value: String(value) }], "OK");
+  if (!v) return null;
+  const n = Number(String(v.n).replace(",", "."));
+  if (!(n >= min && n <= max)) {
+    say(`Type a number from ${min} to ${max}.`, true);
+    return null;
+  }
+  return n;
+}
+
+async function rowHeightDialog(): Promise<void> {
+  const r = sel();
+  const n = await askNumber("Row height", "Height in pixels", Math.round(grid.rowHeight(r.r0)) || 22, 1, 400);
+  if (n === null) return;
+  const last = wholeColumns(r) ? Math.min(r.r1, 9999) : r.r1;
+  await run(() => engine.setRowsHeight(active, r.r0, last, n / ROW_SCALE), `Row height set to ${n} pixels.`);
+}
+
+async function columnWidthDialog(): Promise<void> {
+  const r = sel();
+  const n = await askNumber("Column width", "Width in pixels", Math.round(grid.columnWidth(r.c0)) || 90, 1, 800);
+  if (n === null) return;
+  const last = wholeRows(r) ? Math.min(r.c1, 511) : r.c1;
+  await run(() => engine.setWidth(active, r.c0, last, n), `Column width set to ${n} pixels.`);
+}
+
+async function hide(axis: "row" | "col", hidden: boolean): Promise<void> {
+  const r = sel();
+  const [a, b] = axis === "row" ? [r.r0, r.r1] : [r.c0, r.c1];
+  const [lo, hi] = hidden ? [a, b] : [Math.max(0, a - 1), b + 1];
+  if (hidden && ((axis === "row" && wholeColumns(r)) || (axis === "col" && wholeRows(r)))) {
+    say(`Select ${axis === "row" ? "rows" : "columns"} first (click their numbers or letters).`, true);
+    return;
+  }
+  const cap = axis === "row" ? Math.min(hi, a + 49999, MAX_ROWS - 1) : Math.min(hi, MAX_COLS - 1);
+  await run(() => (axis === "row" ? engine.hideRows(active, lo, cap, hidden) : engine.hideCols(active, lo, cap, hidden)), `${hidden ? "Hid" : "Showed"} the ${axis === "row" ? "rows" : "columns"}${hidden ? "" : " in and next to the selection"}.`);
 }
 
 // ----- conditional formatting and data validation -----
@@ -923,8 +1031,12 @@ let tables: TableInfo[] = [];
 async function refreshObjects(): Promise<void> {
   const sheet = active;
   try {
-    const [charts, t, rules] = await Promise.all([engine.charts(sheet), engine.tables(sheet), engine.validations(sheet)]);
+    const [charts, t, rules, lay] = await Promise.all([engine.charts(sheet), engine.tables(sheet), engine.validations(sheet), engine.layout(sheet, 512)]);
     if (sheet !== active) return;
+    const rows = new Map<number, number>();
+    for (const [r, h] of lay.heights) rows.set(r, h === 0 ? 0 : Math.max(2, Math.round(h * ROW_SCALE)));
+    grid.setLayout(rows, lay.frozen, lay.merges);
+    grid.setWidths(lay.widths);
     tables = t;
     grid.setObjects(charts, t);
     grid.setValidations(rules);
@@ -1129,6 +1241,9 @@ function setup(): void {
     error(m) {
       say(`Something went wrong: ${m}`, true);
     },
+    rowResized(r0, r1, height) {
+      void run(() => engine.setRowsHeight(active, r0, r1, height / ROW_SCALE));
+    },
     columnResized(c0, c1, width) {
       void engine.setWidth(active, c0, c1, width).then(() => setDirty(true));
     },
@@ -1208,6 +1323,32 @@ function setup(): void {
     rulesUi.menu(r.left, r.bottom);
   });
   click("d-valid", () => rulesUi.validationDialog(grid.ruleAt(grid.anchor.row, grid.anchor.col)));
+  $("f-merge").addEventListener("click", (e) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    showMenu(r.left, r.bottom, [
+      { label: "Merge & centre", run: () => void mergeCells("center") },
+      { label: "Merge cells", run: () => void mergeCells("merge") },
+      { label: "Merge across (each row)", run: () => void mergeCells("across") },
+      { separator: true },
+      { label: "Unmerge cells", run: () => void mergeCells("unmerge") },
+    ], "Merge");
+  });
+  $("v-freeze").addEventListener("click", (e) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    showMenu(r.left, r.bottom, [
+      { label: "Freeze top row", run: () => void freezePanes("row") },
+      { label: "Freeze first column", run: () => void freezePanes("col") },
+      { label: "Freeze panes above and left of the selected cell", run: () => void freezePanes("at") },
+      { separator: true },
+      { label: "Unfreeze panes", run: () => void freezePanes("none") },
+    ], "Freeze panes");
+  });
+  click("v-rowh", rowHeightDialog);
+  click("v-colw", columnWidthDialog);
+  click("v-hiderows", () => hide("row", true));
+  click("v-showrows", () => hide("row", false));
+  click("v-hidecols", () => hide("col", true));
+  click("v-showcols", () => hide("col", false));
   click("s-chart", () => chartMenu());
   click("s-table", makeTable);
   click("s-pivot", makePivot);

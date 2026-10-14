@@ -55,6 +55,8 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
       ["Next cell right / left", "Tab  /  ⇧Tab"],
       ["Next cell down / up", "Enter  /  ⇧Enter"],
       ["Select the row / column", "⇧Space  /  ⌃Space"],
+      ["Hide rows / columns", "⌃9  /  ⌃0"],
+      ["Show hidden rows / columns", "⇧⌃9  /  ⇧⌃0"],
       ["Go to a cell", "click the name box"],
     ],
   },

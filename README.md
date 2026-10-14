@@ -38,7 +38,7 @@ A spreadsheet that runs entirely in your browser and installs like an app. No se
 - **Safe:** an unsaved-changes warning on close, and a backup of the open workbook in the browser (restored after a crash or a closed tab).
 - **Works offline** after the first visit (a service worker keeps the whole app on the device).
 
-What the engine keeps in a file that this screen does not yet show: merged cells, hidden rows, frozen panes and comments are kept when you open and save a file, but the grid does not draw or edit them yet (the engine supports them; see "Not built yet").
+What the engine keeps in a file that this screen does not yet show: comments are kept when you open and save a file, but the grid does not draw or edit them yet (the engine supports them; see "Not built yet").
 
 ## Charts, tables and pivot tables
 
@@ -51,9 +51,17 @@ What the engine keeps in a file that this screen does not yet show: merged cells
 - **Conditional formatting** (Home ▸ Conditional formatting): *Highlight cells…* (greater/less/between/equal, text contains/begins/ends, duplicates, unique, top/bottom N, above/below average, blanks, errors, or a formula) with six ready-made looks; data bars, colour scales and icon sets (3 arrows, traffic lights, symbols, 5 arrows, stars). Everything is drawn on the grid. *Manage rules…* lists the rules of the sheet with their order and deletes them; *Clear all rules* empties the sheet. Not on screen yet: editing a rule in place (delete it and add it again), your own colours and icons, and rules by date period. Rules from `.xlsx` files that the screen cannot make itself are still drawn and kept.
 - **Data validation** (Data ▸ Data validation…): whole number, decimal, list (typed items or a range), date, time, text length or custom formula, with between/not between/equal/greater/less, an optional message when the cell is selected, and a stop, warning or information message for bad entries. Lists show an arrow in the cell (or ⌥↓) to pick from. It checks what is typed, not what is pasted or filled (as in Excel). Not on screen: circling invalid cells.
 
+## Frozen panes, merged cells, row heights, hidden rows and columns
+
+- **Freeze panes** (View ▸ Freeze panes): top row, first column, or everything above and left of the selected cell. Frozen rows and columns stay in view while the rest scrolls; they are saved in `.xlsx`. Charts anchored in a frozen part are drawn there.
+- **Merge** (Home ▸ Merge): merge & centre, merge cells, merge across (one merge per row) and unmerge. Only the top left value is kept (you are asked first if values would be lost; Undo brings them back). A merged range is one cell for clicking, arrow keys and the name box.
+- **Row height:** drag the bottom edge of a row number (several selected rows change together; double-click to go back to the default), or View ▸ Row height…. Column width the same way (View ▸ Column width…).
+- **Hide and show** rows and columns: View buttons, the right-click menu on row numbers or column letters, or ⌃9 / ⌃0 and ⇧⌃9 / ⇧⌃0. Arrow keys skip hidden rows and columns. Changing more than 50,000 rows at once is refused.
+- Not done: rows do not grow by themselves to fit wrapped text, merged cells do not wrap their text, and a merged range or chart that crosses the line of a frozen pane is drawn in two parts. Filters (which hide rows) are not built.
+
 ## Not built yet
 
-Merged cells, frozen panes, hidden rows and columns, row heights (every row is drawn 22 pixels tall), pictures, notes, hyperlinks, printing. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
+Pictures, notes, hyperlinks, printing. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
 
 ## Checked, and not checked
 
