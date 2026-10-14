@@ -3,6 +3,7 @@ import type { ChartDef, ChartKind } from "./chartdraw";
 import { ask, askText, form, info, showMenu } from "./dialog";
 import { Engine, type Look, type SheetInfo, type TableInfo } from "./engine";
 import { Grid } from "./grid";
+import { createRulesUi } from "./rulesui";
 import { AGGREGATES, type Aggregate } from "./pivot";
 import { setupPwa } from "./pwa";
 import { type Cell, type Range, MAX_COLS, MAX_ROWS, cellName, clamp, parseCell, parseRange, rangeName } from "./refs";
@@ -806,6 +807,7 @@ async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void>
     case "ArrowUp":
       return void move(-1, 0);
     case "ArrowDown":
+      if (e.altKey) return act(() => grid.openActiveList());
       return void move(1, 0);
     case "ArrowLeft":
       return void move(0, -1);
@@ -884,6 +886,36 @@ function contextMenu(x: number, y: number): void {
   ]);
 }
 
+// ----- conditional formatting and data validation -----
+
+const rulesUi = createRulesUi({
+  engine,
+  sheet: () => active,
+  selection: () => sel(),
+  run: (f, done) => run(f, done),
+  refresh: () => refreshObjects(),
+});
+
+/** The message of a data validation, when its cell is selected. */
+function showInputMessage(): void {
+  const { row, col } = grid.anchor;
+  const v = grid.ruleAt(row, col);
+  if (v?.showInputMessage && (v.prompt || v.promptTitle)) say(v.promptTitle ? `${v.promptTitle}: ${v.prompt}` : v.prompt);
+}
+
+async function openList(row: number, col: number, x: number, y: number): Promise<void> {
+  try {
+    const items = await engine.validationList(active, row, col);
+    if (!items.length) {
+      say("The list is empty.", true);
+      return;
+    }
+    showMenu(x, y, items.map((label) => ({ label, run: () => void run(() => engine.set(active, row, col, label)) })), "List");
+  } catch (e) {
+    say(message(e), true);
+  }
+}
+
 // ----- charts, tables and pivot tables -----
 
 let tables: TableInfo[] = [];
@@ -891,10 +923,11 @@ let tables: TableInfo[] = [];
 async function refreshObjects(): Promise<void> {
   const sheet = active;
   try {
-    const [charts, t] = await Promise.all([engine.charts(sheet), engine.tables(sheet)]);
+    const [charts, t, rules] = await Promise.all([engine.charts(sheet), engine.tables(sheet), engine.validations(sheet)]);
     if (sheet !== active) return;
     tables = t;
     grid.setObjects(charts, t);
+    grid.setValidations(rules);
   } catch (e) {
     say(message(e), true);
   }
@@ -1078,6 +1111,7 @@ function setup(): void {
   grid = new Grid(host, engine, {
     select(cell, range) {
       void refreshNameBox();
+      showInputMessage();
       if (range.r0 === range.r1 && range.c0 === range.c1) void refreshBar();
       else void refreshBar();
       void refreshSummary();
@@ -1111,6 +1145,9 @@ function setup(): void {
     },
     chartOpen(index) {
       void editChart(index);
+    },
+    openList(cell, x, y) {
+      void openList(cell.row, cell.col, x, y);
     },
   });
   grid.linked = $("formula");
@@ -1166,6 +1203,11 @@ function setup(): void {
   click("s-delcol", () => insertRemove("remove", "col"));
   click("s-fillv", () => fill("down"));
   click("s-fillh", () => fill("right"));
+  $("f-cf").addEventListener("click", (e) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    rulesUi.menu(r.left, r.bottom);
+  });
+  click("d-valid", () => rulesUi.validationDialog(grid.ruleAt(grid.anchor.row, grid.anchor.col)));
   click("s-chart", () => chartMenu());
   click("s-table", makeTable);
   click("s-pivot", makePivot);

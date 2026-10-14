@@ -3,8 +3,9 @@
 import init, { Model } from "./engine-wasm/wasm.js";
 import wasmUrl from "./engine-wasm/wasm_bg.wasm?url";
 import { decode, guessSeparator, parse, stringify } from "./csv";
-import type { Block, Kind, Look, Opened, SheetInfo } from "./engine";
+import type { Block, Deco, Kind, Look, Opened, SheetInfo } from "./engine";
 import { makeObjectOps } from "./objects";
+import { makeRuleOps } from "./ruleops";
 import type { Range } from "./refs";
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
@@ -149,8 +150,8 @@ const ops: Record<string, (...a: never[]) => unknown> = {
         kinds.push(t === "" ? 0 : (KIND[x.getCellType(sheet, r + 1, c + 1)] ?? 2));
       }
     }
-    const w = x.getStyleWindow(sheet, r0 + 1, c0 + 1, r1 + 1, c1 + 1) as { indices: number[]; looks: Look[] };
-    return { sheet, r0, c0, r1, c1, texts, kinds, styles: w.indices, looks: w.looks };
+    const w = x.getStyleWindow(sheet, r0 + 1, c0 + 1, r1 + 1, c1 + 1) as { indices: number[]; looks: Look[]; deco?: Deco[] };
+    return { sheet, r0, c0, r1, c1, texts, kinds, styles: w.indices, looks: w.looks, deco: w.deco ?? [] };
   },
   widths: (sheet: number, count: number) => {
     const w: number[] = [];
@@ -346,7 +347,7 @@ const ops: Record<string, (...a: never[]) => unknown> = {
   },
 };
 
-Object.assign(ops, makeObjectOps(m, () => sheetsOf().map((s) => s.name)));
+Object.assign(ops, makeObjectOps(m, () => sheetsOf().map((s) => s.name)), makeRuleOps(m));
 
 ctx.onmessage = async (e: MessageEvent<{ id: number; op: string; args: unknown[] }>) => {
   const { id, op, args } = e.data;

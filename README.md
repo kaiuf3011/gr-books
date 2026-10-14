@@ -38,7 +38,7 @@ A spreadsheet that runs entirely in your browser and installs like an app. No se
 - **Safe:** an unsaved-changes warning on close, and a backup of the open workbook in the browser (restored after a crash or a closed tab).
 - **Works offline** after the first visit (a service worker keeps the whole app on the device).
 
-What the engine keeps in a file that this screen does not yet show: data validation, conditional formatting, merged cells, hidden rows, frozen panes and comments are kept when you open and save a file, but the grid does not draw or edit them yet (the engine supports them; see "Not built yet").
+What the engine keeps in a file that this screen does not yet show: merged cells, hidden rows, frozen panes and comments are kept when you open and save a file, but the grid does not draw or edit them yet (the engine supports them; see "Not built yet").
 
 ## Charts, tables and pivot tables
 
@@ -46,9 +46,14 @@ What the engine keeps in a file that this screen does not yet show: data validat
 - **Tables** (Insert ▸ Table): the first row becomes the headings. Banded rows and a blue heading are drawn on screen; right-click a cell of the table for its name, style and options, or to turn it back into plain cells. Filter buttons are saved in the file but not drawn or used on screen.
 - **Pivot tables** (Insert ▸ Pivot table): choose the row field(s), an optional column field, the value field and how to summarise it (sum, count, average, min, max), with totals. The result is written to a new sheet as ordinary cells. A pivot table does not update by itself: use Data ▸ Refresh pivot tables on its sheet. You cannot yet change its layout after making it, filter it or drag fields; make a new one instead.
 
+## Conditional formatting and data validation
+
+- **Conditional formatting** (Home ▸ Conditional formatting): *Highlight cells…* (greater/less/between/equal, text contains/begins/ends, duplicates, unique, top/bottom N, above/below average, blanks, errors, or a formula) with six ready-made looks; data bars, colour scales and icon sets (3 arrows, traffic lights, symbols, 5 arrows, stars). Everything is drawn on the grid. *Manage rules…* lists the rules of the sheet with their order and deletes them; *Clear all rules* empties the sheet. Not on screen yet: editing a rule in place (delete it and add it again), your own colours and icons, and rules by date period. Rules from `.xlsx` files that the screen cannot make itself are still drawn and kept.
+- **Data validation** (Data ▸ Data validation…): whole number, decimal, list (typed items or a range), date, time, text length or custom formula, with between/not between/equal/greater/less, an optional message when the cell is selected, and a stop, warning or information message for bad entries. Lists show an arrow in the cell (or ⌥↓) to pick from. It checks what is typed, not what is pasted or filled (as in Excel). Not on screen: circling invalid cells.
+
 ## Not built yet
 
-Conditional formatting, data validation, merged cells, frozen panes, hidden rows and columns, row heights (every row is drawn 22 pixels tall), pictures, notes, hyperlinks, printing. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
+Merged cells, frozen panes, hidden rows and columns, row heights (every row is drawn 22 pixels tall), pictures, notes, hyperlinks, printing. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
 
 ## Checked, and not checked
 

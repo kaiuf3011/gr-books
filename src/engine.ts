@@ -1,6 +1,7 @@
 // The page's side of the calculation engine: every call is sent to a Web Worker, which holds the workbook.
 import type { ChartDef, ChartKind, SeriesData } from "./chartdraw";
 import type { PivotLayout } from "./pivot";
+import type { CfRuleInput, CfView, Validation, ValidationResult } from "./rules";
 import type { Range } from "./refs";
 
 export interface Look {
@@ -25,6 +26,16 @@ export interface Look {
 /** 0 empty, 1 number, 2 text, 3 logical, 4 error. */
 export type Kind = 0 | 1 | 2 | 3 | 4;
 
+/** What conditional formatting adds to one cell: a colour-scale fill, a data bar, an icon or a rating. */
+export interface Deco {
+  /** Position of the cell in the window (row by row). */
+  i: number;
+  fill?: string;
+  bar?: { positive: string; negative: string; gradient: boolean; value: number; axis: number; show: boolean };
+  icon?: { icon: string; color: string; show: boolean };
+  rating?: { icon: string; count: number; max: number; color: string; show: boolean };
+}
+
 export interface Block {
   sheet: number;
   r0: number;
@@ -35,6 +46,7 @@ export interface Block {
   kinds: Kind[];
   styles: number[];
   looks: Look[];
+  deco: Deco[];
 }
 
 export interface SheetInfo {
@@ -131,6 +143,16 @@ export class Engine {
   fields = (sheet: number, r: Range) => this.call<string[]>("fields", sheet, r);
   makePivot = (sheet: number, r: Range, layout: PivotLayout) => this.call<number>("makePivot", sheet, r, layout);
   refreshPivots = (sheet: number) => this.call<number>("refreshPivots", sheet);
+  cfList = (sheet: number) => this.call<CfView[]>("cfList", sheet);
+  cfAdd = (sheet: number, range: string, rule: CfRuleInput) => this.call<void>("cfAdd", sheet, range, rule);
+  cfUpdate = (sheet: number, index: number, range: string, rule: CfRuleInput) => this.call<void>("cfUpdate", sheet, index, range, rule);
+  cfDelete = (sheet: number, index: number) => this.call<void>("cfDelete", sheet, index);
+  cfMove = (sheet: number, index: number, up: boolean) => this.call<void>("cfMove", sheet, index, up);
+  cfClear = (sheet: number) => this.call<number>("cfClear", sheet);
+  validations = (sheet: number) => this.call<Validation[]>("validations", sheet);
+  setValidation = (sheet: number, range: string, rule: Validation | null) => this.call<void>("setValidation", sheet, range, rule);
+  validate = (sheet: number, row: number, col: number, input: string) => this.call<ValidationResult>("validate", sheet, row, col, input);
+  validationList = (sheet: number, row: number, col: number) => this.call<string[]>("validationList", sheet, row, col);
   frozen = (sheet: number) => this.call<{ rows: number; cols: number }>("frozen", sheet);
 }
 

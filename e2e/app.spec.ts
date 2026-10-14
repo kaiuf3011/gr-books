@@ -201,3 +201,56 @@ test("unsaved work is offered back after the page is reloaded", async ({ page })
   await goTo(page, "A1");
   await expect(page.locator("#formula")).toHaveValue("keep me");
 });
+
+test("conditional formatting is drawn, and data validation limits what is typed", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "Item\tScore\nA\t3\nB\t18\nC\t9\nD\t25");
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+
+  // a highlight rule changes the picture of the grid
+  await expect(page.locator("#namebox")).toHaveValue("A1:B5");
+  await goTo(page, "B2:B5");
+  const plain = await page.locator("canvas.grid-canvas").evaluate((c) => (c as HTMLCanvasElement).toDataURL().length);
+  await page.getByRole("button", { name: /Conditional formatting/ }).click();
+  await page.getByRole("menuitem", { name: "Highlight cells…" }).click();
+  await page.locator("dialog.form input[type=text]").first().fill("10");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.locator("#status")).toContainText("Rule added");
+  await expect.poll(() => page.locator("canvas.grid-canvas").evaluate((c) => (c as HTMLCanvasElement).toDataURL().length)).not.toBe(plain);
+  await page.getByRole("button", { name: /Conditional formatting/ }).click();
+  await page.getByRole("menuitem", { name: "Manage rules…" }).click();
+  await expect(page.locator(".rules")).toContainText("greater than 10");
+  await page.getByRole("button", { name: "Close" }).click();
+
+  // a whole-number validation refuses a bad entry and accepts a good one
+  await goTo(page, "D2:D4");
+  await page.locator('[data-tab="data"]').click();
+  await page.locator("#d-valid").click();
+  const d = page.locator("dialog.form");
+  await d.locator("select").first().selectOption("whole");
+  await d.locator("input[type=text]").nth(0).fill("1");
+  await d.locator("input[type=text]").nth(1).fill("10");
+  await page.getByRole("button", { name: "OK" }).click();
+  await expect(page.locator("#status")).toContainText("Data validation set");
+  await goTo(page, "D2");
+  await page.locator(".grid-scroller").focus();
+  await page.keyboard.type("50");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toContainText("not allowed");
+  await page.getByRole("button", { name: "Discard the entry" }).click();
+  await goTo(page, "D2");
+  await expect(page.locator("#formula")).toHaveValue("");
+  await page.locator(".grid-scroller").focus();
+  await page.keyboard.type("7");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  await goTo(page, "D2");
+  await expect(page.locator("#formula")).toHaveValue("7");
+  expect(problems).toEqual([]);
+});

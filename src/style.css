@@ -420,3 +420,22 @@ dialog.form {
   grid-template-columns: auto 1fr;
   justify-content: start;
 }
+
+.rules {
+  min-width: min(520px, 80vw);
+  max-height: 55vh;
+  overflow: auto;
+}
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+.rule-row span {
+  flex: 1;
+}
+.muted {
+  color: var(--muted);
+}

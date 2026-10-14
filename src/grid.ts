@@ -1,7 +1,10 @@
 // The grid: draws only the cells in view on a canvas, so a million rows scroll smoothly. Native scrollbars come
 // from a scroller element whose content has the full size of the sheet.
 import { type ChartDef, type ChartColors, type SeriesData, drawChart } from "./chartdraw";
-import type { Block, Engine, Kind, Look, TableInfo } from "./engine";
+import type { Block, Deco, Engine, Kind, Look, TableInfo } from "./engine";
+import { ask } from "./dialog";
+import type { Validation } from "./rules";
+import { rects } from "./rules";
 import { type Cell, type Range, MAX_COLS, MAX_ROWS, clamp, colName, normalize, parseRange } from "./refs";
 
 export const HEADER_W = 54;
@@ -13,6 +16,29 @@ const PAD = 5;
 const EMU = 9525;
 const MIN_CHART = 80;
 const TABLE_BLUE = "#4472c4";
+
+const GLYPHS: Record<string, string> = {
+  ArrowUp: "↑",
+  ArrowRight: "→",
+  ArrowDown: "↓",
+  ArrowAngleUp: "↗",
+  ArrowAngleDown: "↘",
+  Circle: "●",
+  TriangleUp: "▲",
+  TriangleDown: "▼",
+  TriangleUpFilled: "▲",
+  TriangleDownFilled: "▼",
+  FlatRectangle: "▬",
+  Rhombus: "◆",
+  Flag: "⚑",
+  Check: "✔",
+  Cross: "✖",
+  Exclamation: "!",
+  Star: "★",
+  Heart: "♥",
+  ThumbsUp: "👍",
+  ThumbsDown: "👎",
+};
 
 export interface PlacedChart {
   def: ChartDef;
@@ -50,6 +76,8 @@ export interface GridEvents {
   chartMoved(index: number, def: ChartDef): void;
   chartMenu(index: number, x: number, y: number): void;
   chartOpen(index: number): void;
+  /** The arrow of a list cell was pressed; (x, y) is the bottom left of the cell on the page. */
+  openList(cell: Cell, x: number, y: number): void;
 }
 
 export class Grid {
@@ -66,6 +94,7 @@ export class Grid {
   private height = 0;
   private frame = 0;
   private block: Block | null = null;
+  private decos = new Map<number, Deco>();
   private inflight = false;
   private version = 0;
   private stale = false;
@@ -81,6 +110,8 @@ export class Grid {
   private charts: PlacedChart[] = [];
   private tableRects: { r: Range; name: string }[] = [];
   private chartSel: number | null = null;
+  private rules: { r: Range; v: Validation }[] = [];
+  private validating = false;
   private drag: { index: number; mode: "move" | "size"; x: number; y: number; def: ChartDef; moved: boolean } | null = null;
   locked = false;
   /** Another input that edits the same text (the formula bar); moving focus to it keeps the edit. */
@@ -304,6 +335,32 @@ export class Grid {
     this.redraw();
   }
 
+  setValidations(list: Validation[]): void {
+    this.rules = list.flatMap((v) => rects(v.range).map((r) => ({ r, v })));
+    this.redraw();
+  }
+
+  /** The data validation of a cell, if it has one. */
+  ruleAt(row: number, col: number): Validation | undefined {
+    return this.rules.find((x) => row >= x.r.r0 && row <= x.r.r1 && col >= x.r.c0 && col <= x.r.c1)?.v;
+  }
+
+  /** Whether the active cell shows a list arrow. */
+  private listArrow(): boolean {
+    const a = this.anchor;
+    const v = this.ruleAt(a.row, a.col);
+    return !!v && v.kind === "list" && v.showDropdown && !this.editing && this.range.r0 === this.range.r1 && this.range.c0 === this.range.c1;
+  }
+
+  /** Opens the list of the active cell (⌥↓ or its arrow). */
+  openActiveList(): void {
+    if (!this.listArrow()) return;
+    const v = this.view();
+    const rect = this.scroller.getBoundingClientRect();
+    const a = this.anchor;
+    this.events.openList(a, rect.left + this.colX(a.col, v.x), rect.top + this.rowY(a.row + 1, v.y));
+  }
+
   get chartIndex(): number | null {
     return this.chartSel;
   }
@@ -406,6 +463,14 @@ export class Grid {
     if (this.editing) this.commit();
     this.focus();
     e.preventDefault();
+    if (!h.header && this.chartAt(e) === null && this.listArrow() && h.cell.row === this.anchor.row && h.cell.col === this.anchor.col) {
+      const rect = this.scroller.getBoundingClientRect();
+      const x = e.clientX - rect.left - HEADER_W + this.scroller.scrollLeft;
+      if (x >= this.starts[h.cell.col + 1] - 18) {
+        this.openActiveList();
+        return;
+      }
+    }
     const ci = h.header ? null : this.chartAt(e);
     if (ci !== null) {
       this.selectChart(ci);
@@ -541,8 +606,41 @@ export class Grid {
 
   commit(move?: { dr: number; dc: number }): void {
     const cell = this.editing;
-    if (!cell) return;
+    if (!cell || this.validating) return;
     const input = this.editor.value;
+    if (this.ruleAt(cell.row, cell.col)) {
+      void this.commitChecked(cell, input, move);
+      return;
+    }
+    this.finish(cell, input, move);
+  }
+
+  /** Checks an entry against the data validation of its cell before it is written. */
+  private async commitChecked(cell: Cell, input: string, move?: { dr: number; dc: number }): Promise<void> {
+    this.validating = true;
+    let result: { valid: boolean; alert: string; title: string; message: string } = { valid: true, alert: "stop", title: "", message: "" };
+    try {
+      result = await this.engine.validate(this.sheet, cell.row, cell.col, input);
+    } catch {
+      /* an entry that cannot be checked is let through */
+    }
+    if (result.valid) {
+      this.validating = false;
+      if (this.editing === cell) this.finish(cell, input, move);
+      return;
+    }
+    const stop = result.alert === "stop";
+    const choice = await ask(result.title && result.title !== "Microsoft Excel" ? result.title : stop ? "This entry is not allowed" : "Check this entry", [result.message], stop
+      ? [{ label: "Discard the entry", value: "discard" }, { label: "Try again", value: "retry", primary: true }]
+      : [{ label: "Keep it anyway", value: "keep" }, { label: "Edit it", value: "retry", primary: true }]);
+    this.validating = false;
+    if (this.editing !== cell) return;
+    if (choice === "keep") this.finish(cell, input, move);
+    else if (choice === "discard") this.cancel();
+    else this.editor.focus();
+  }
+
+  private finish(cell: Cell, input: string, move?: { dr: number; dc: number }): void {
     this.editing = null;
     this.editor.hidden = true;
     this.events.editing(false);
@@ -613,6 +711,7 @@ export class Grid {
         this.inflight = false;
         if (sheet !== this.sheet) return;
         this.block = blk;
+        this.decos = new Map(blk.deco.map((d) => [d.i, d]));
         this.stale = sent !== this.version;
         this.redraw();
       })
@@ -686,6 +785,28 @@ export class Grid {
           ctx.fillStyle = look.fill;
           ctx.fillRect(x, y, this.widths[c], ROW_H);
         }
+        const deco = this.decos.get((r - b.r0) * w + (c - b.c0));
+        if (deco?.fill) {
+          ctx.fillStyle = deco.fill;
+          ctx.fillRect(x, y, this.widths[c], ROW_H);
+        }
+        if (deco?.bar) {
+          const bar = deco.bar;
+          const bw = this.widths[c] - 4;
+          const from = Math.min(bar.axis, bar.value);
+          const len = Math.abs(bar.value - bar.axis) * bw;
+          const color = bar.value >= bar.axis ? bar.positive : bar.negative;
+          if (len > 0) {
+            const bx = x + 2 + from * bw;
+            if (bar.gradient && /^#[0-9a-f]{6}$/i.test(color)) {
+              const g = ctx.createLinearGradient(bx, 0, bx + len, 0);
+              g.addColorStop(0, color);
+              g.addColorStop(1, color + "55");
+              ctx.fillStyle = g;
+            } else ctx.fillStyle = color;
+            ctx.fillRect(bx, y + 3, len, ROW_H - 6);
+          }
+        }
         if (this.found.has(r * MAX_COLS + c)) {
           ctx.fillStyle = "rgba(255, 213, 0, 0.45)";
           ctx.fillRect(x, y, this.widths[c], ROW_H);
@@ -722,7 +843,9 @@ export class Grid {
       for (let c = cl; c <= ch; c++) {
         if (this.editing && this.editing.row === r && this.editing.col === c) continue;
         const i = (r - b.r0) * w + (c - b.c0);
-        const t = b.texts[i];
+        const deco = this.decos.get(i);
+        if (deco?.icon || deco?.rating) this.paintMark(deco, this.colX(c, v.x), y);
+        const t = deco?.bar && !deco.bar.show ? "" : deco?.icon && !deco.icon.show ? "" : deco?.rating && !deco.rating.show ? "" : b.texts[i];
         if (!t) continue;
         const look = this.look(b, r, c);
         const kind: Kind = b.kinds[i];
@@ -738,7 +861,8 @@ export class Grid {
         const fits = tw <= cw - 2 * PAD;
         const align = fits ? side : "left";
         ctx.textAlign = align;
-        const tx = align === "right" ? x + cw - PAD : align === "center" ? x + cw / 2 : x + PAD;
+        const shift = deco?.icon && align === "left" ? 16 : 0;
+        const tx = (align === "right" ? x + cw - PAD : align === "center" ? x + cw / 2 : x + PAD) + shift;
         ctx.save();
         ctx.beginPath();
         ctx.rect(x + 1, y + 1, cw - 1, ROW_H - 1);
@@ -764,6 +888,26 @@ export class Grid {
     }
   }
 
+  /** An icon (or a row of rating symbols) at the left of a cell. */
+  private paintMark(d: Deco, x: number, y: number): void {
+    const { ctx } = this;
+    ctx.save();
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    if (d.icon) {
+      ctx.font = '13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = d.icon.color || "#888";
+      ctx.fillText(GLYPHS[d.icon.icon] ?? "●", x + PAD - 1, y + ROW_H / 2 + 1);
+    } else if (d.rating) {
+      ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      for (let k = 0; k < d.rating.max; k++) {
+        ctx.fillStyle = k < d.rating.count ? d.rating.color || "#e6b800" : "#bbbbbb";
+        ctx.fillText(GLYPHS[d.rating.icon] ?? "★", x + PAD + k * 12, y + ROW_H / 2 + 1);
+      }
+    }
+    ctx.restore();
+  }
+
   private paintSelection(v: { x: number; y: number }): void {
     const { ctx, pal: p } = this;
     const r = this.range;
@@ -781,6 +925,23 @@ export class Grid {
     ctx.strokeStyle = p.accent;
     ctx.lineWidth = 2;
     ctx.strokeRect(x0 + 1, y0 + 1, x1 - x0 - 2, y1 - y0 - 2);
+    if (this.listArrow()) {
+      const a = this.anchor;
+      const ax = this.colX(a.col + 1, v.x) - 18;
+      const ay = this.rowY(a.row, v.y) + 2;
+      ctx.fillStyle = p.header;
+      ctx.fillRect(ax, ay, 16, ROW_H - 4);
+      ctx.strokeStyle = p.grid;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ax + 0.5, ay + 0.5, 15, ROW_H - 5);
+      ctx.fillStyle = p.text;
+      ctx.beginPath();
+      ctx.moveTo(ax + 4, ay + 6);
+      ctx.lineTo(ax + 12, ay + 6);
+      ctx.lineTo(ax + 8, ay + 11);
+      ctx.closePath();
+      ctx.fill();
+    }
     if (this.marker) {
       const m = this.marker;
       ctx.strokeStyle = p.accent;
