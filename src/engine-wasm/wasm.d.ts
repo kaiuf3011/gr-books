@@ -5,6 +5,10 @@ export class Model {
     free(): void;
     [Symbol.dispose](): void;
     addConditionalFormatting(sheet: number, range: string, rule: CfRuleInput): void;
+    /**
+     * Adds a picture (`place` says its name, format and corners), as one undoable step. Returns its number.
+     */
+    addPicture(sheet: number, place: Picture, data: Uint8Array): number;
     applyExternalDiffs(diffs: Uint8Array): void;
     autoFillColumns(source_area: Area, to_column: number): void;
     autoFillRows(source_area: Area, to_row: number): void;
@@ -69,6 +73,10 @@ export class Model {
     getColumnValues(sheet: number, column: number, first: number, last: number): { kinds: number[]; numbers: number[]; texts: string[] };
     getColumnWidth(sheet: number, column: number): number;
     getColumnsWithData(sheet: number, row: number): Int32Array;
+    /**
+     * The notes of a sheet.
+     */
+    getComments(sheet: number): Comment[];
     getConditionalFormattingList(sheet: number): ConditionalFormattingView[];
     /**
      * The data validations of a sheet.
@@ -99,6 +107,10 @@ export class Model {
      */
     getHiddenRows(sheet: number): Int32Array;
     /**
+     * The links of a sheet.
+     */
+    getHyperlinks(sheet: number): Hyperlink[];
+    /**
      * Gets the language of the model
      */
     getLanguage(): string;
@@ -122,6 +134,14 @@ export class Model {
      */
     getNamedStyleIncludes(name: string): StyleIncludes;
     getNamedStyleList(): string[];
+    /**
+     * The bytes of a picture.
+     */
+    getPictureData(sheet: number, index: number): Uint8Array;
+    /**
+     * The pictures of a sheet, without their bytes (see `getPictureData`), with the size and a fingerprint of each.
+     */
+    getPictures(sheet: number): PictureInfo[];
     /**
      * The pivot tables whose result is on a sheet.
      */
@@ -214,6 +234,10 @@ export class Model {
     rangeClearContents(sheet: number, start_row: number, start_column: number, end_row: number, end_column: number): void;
     rangeClearFormatting(sheet: number, start_row: number, start_column: number, end_row: number, end_column: number): void;
     redo(): void;
+    /**
+     * Takes a picture away, as one undoable step.
+     */
+    removePicture(sheet: number, index: number): void;
     renameSheet(sheet: number, name: string): void;
     /**
      * Gives a table other cells (the same first cell).
@@ -237,6 +261,10 @@ export class Model {
     setColumnsHidden(sheet: number, column_start: number, column_end: number, hidden: boolean): void;
     setColumnsWidth(sheet: number, column_start: number, column_end: number, width: number): void;
     /**
+     * Gives a cell a note, or (with empty text) takes its note away, as one undoable step.
+     */
+    setComment(sheet: number, cell_ref: string, text: string, author: string): void;
+    /**
      * Puts a data validation on the cells of `range` (null takes any off them), as one undoable step.
      */
     setDataValidation(sheet: number, range: string, rule: DataValidation | null): void;
@@ -247,11 +275,19 @@ export class Model {
     setFrozenColumnsCount(sheet: number, count: number): void;
     setFrozenRowsCount(sheet: number, count: number): void;
     /**
+     * Puts a link on the cells of `cell_ref` (null takes the links off them), as one undoable step.
+     */
+    setHyperlink(sheet: number, cell_ref: string, link: Hyperlink | null): void;
+    /**
      * Sets the language of the model
      */
     setLanguage(language: string): void;
     setLocale(locale: string): void;
     setName(name: string): void;
+    /**
+     * Moves or resizes a picture, as one undoable step.
+     */
+    setPicturePlace(sheet: number, index: number, place: Picture): void;
     /**
      * Replaces the pivot tables of a sheet, empties the cells of the old results and writes the new ones, as one undoable step.
      */
@@ -355,6 +391,7 @@ export interface InitOutput {
     readonly getTokens: (a: number, b: number, c: number) => void;
     readonly hexWithTintToRgb: (a: number, b: number, c: number, d: number) => void;
     readonly model_addConditionalFormatting: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly model_addPicture: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly model_applyExternalDiffs: (a: number, b: number, c: number, d: number) => void;
     readonly model_autoFillColumns: (a: number, b: number, c: number, d: number) => void;
     readonly model_autoFillRows: (a: number, b: number, c: number, d: number) => void;
@@ -386,6 +423,7 @@ export interface InitOutput {
     readonly model_getColumnValues: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly model_getColumnWidth: (a: number, b: number, c: number, d: number) => void;
     readonly model_getColumnsWithData: (a: number, b: number, c: number, d: number) => void;
+    readonly model_getComments: (a: number, b: number, c: number) => void;
     readonly model_getConditionalFormattingList: (a: number, b: number, c: number) => void;
     readonly model_getDataValidations: (a: number, b: number, c: number) => void;
     readonly model_getDefinedNameList: (a: number, b: number) => void;
@@ -398,6 +436,7 @@ export interface InitOutput {
     readonly model_getFrozenRowsCount: (a: number, b: number, c: number) => void;
     readonly model_getHiddenColumns: (a: number, b: number, c: number) => void;
     readonly model_getHiddenRows: (a: number, b: number, c: number) => void;
+    readonly model_getHyperlinks: (a: number, b: number, c: number) => void;
     readonly model_getLanguage: (a: number, b: number) => void;
     readonly model_getLastNonEmptyInRowBeforeColumn: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly model_getLocale: (a: number, b: number) => void;
@@ -407,6 +446,8 @@ export interface InitOutput {
     readonly model_getNamedStyle: (a: number, b: number, c: number, d: number) => void;
     readonly model_getNamedStyleIncludes: (a: number, b: number, c: number, d: number) => void;
     readonly model_getNamedStyleList: (a: number, b: number) => void;
+    readonly model_getPictureData: (a: number, b: number, c: number, d: number) => void;
+    readonly model_getPictures: (a: number, b: number, c: number) => void;
     readonly model_getPivots: (a: number, b: number, c: number) => void;
     readonly model_getRowHeight: (a: number, b: number, c: number, d: number) => void;
     readonly model_getRowHeights: (a: number, b: number, c: number) => void;
@@ -458,6 +499,7 @@ export interface InitOutput {
     readonly model_rangeClearContents: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly model_rangeClearFormatting: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly model_redo: (a: number, b: number) => void;
+    readonly model_removePicture: (a: number, b: number, c: number, d: number) => void;
     readonly model_renameSheet: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly model_resizeTable: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly model_resolveColor: (a: number, b: number, c: number) => void;
@@ -467,13 +509,16 @@ export interface InitOutput {
     readonly model_setCharts: (a: number, b: number, c: number, d: number) => void;
     readonly model_setColumnsHidden: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly model_setColumnsWidth: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly model_setComment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly model_setDataValidation: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly model_setFrozen: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly model_setFrozenColumnsCount: (a: number, b: number, c: number, d: number) => void;
     readonly model_setFrozenRowsCount: (a: number, b: number, c: number, d: number) => void;
+    readonly model_setHyperlink: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly model_setLanguage: (a: number, b: number, c: number, d: number) => void;
     readonly model_setLocale: (a: number, b: number, c: number, d: number) => void;
     readonly model_setName: (a: number, b: number, c: number) => void;
+    readonly model_setPicturePlace: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly model_setPivots: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly model_setRowFilter: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly model_setRowHeights: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;

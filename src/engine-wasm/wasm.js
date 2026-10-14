@@ -40,6 +40,30 @@ export class Model {
         }
     }
     /**
+     * Adds a picture (`place` says its name, format and corners), as one undoable step. Returns its number.
+     * @param {number} sheet
+     * @param {Picture} place
+     * @param {Uint8Array} data
+     * @returns {number}
+     */
+    addPicture(sheet, place, data) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_export);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.model_addPicture(retptr, this.__wbg_ptr, sheet, addHeapObject(place), ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return r0 >>> 0;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * @param {Uint8Array} diffs
      */
     applyExternalDiffs(diffs) {
@@ -653,6 +677,26 @@ export class Model {
         }
     }
     /**
+     * The notes of a sheet.
+     * @param {number} sheet
+     * @returns {Comment[]}
+     */
+    getComments(sheet) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.model_getComments(retptr, this.__wbg_ptr, sheet);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * @param {number} sheet
      * @returns {ConditionalFormattingView[]}
      */
@@ -912,6 +956,26 @@ export class Model {
         }
     }
     /**
+     * The links of a sheet.
+     * @param {number} sheet
+     * @returns {Hyperlink[]}
+     */
+    getHyperlinks(sheet) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.model_getHyperlinks(retptr, this.__wbg_ptr, sheet);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Gets the language of the model
      * @returns {string}
      */
@@ -1091,6 +1155,50 @@ export class Model {
             var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
             wasm.__wbindgen_export4(r0, r1 * 4, 4);
             return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The bytes of a picture.
+     * @param {number} sheet
+     * @param {number} index
+     * @returns {Uint8Array}
+     */
+    getPictureData(sheet, index) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.model_getPictureData(retptr, this.__wbg_ptr, sheet, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeObject(r2);
+            }
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export4(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The pictures of a sheet, without their bytes (see `getPictureData`), with the size and a fingerprint of each.
+     * @param {number} sheet
+     * @returns {PictureInfo[]}
+     */
+    getPictures(sheet) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.model_getPictures(retptr, this.__wbg_ptr, sheet);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeObject(r1);
+            }
+            return takeObject(r0);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -1992,6 +2100,24 @@ export class Model {
         }
     }
     /**
+     * Takes a picture away, as one undoable step.
+     * @param {number} sheet
+     * @param {number} index
+     */
+    removePicture(sheet, index) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.model_removePicture(retptr, this.__wbg_ptr, sheet, index);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * @param {number} sheet
      * @param {string} name
      */
@@ -2157,6 +2283,32 @@ export class Model {
         }
     }
     /**
+     * Gives a cell a note, or (with empty text) takes its note away, as one undoable step.
+     * @param {number} sheet
+     * @param {string} cell_ref
+     * @param {string} text
+     * @param {string} author
+     */
+    setComment(sheet, cell_ref, text, author) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(cell_ref, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(text, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len1 = WASM_VECTOR_LEN;
+            const ptr2 = passStringToWasm0(author, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len2 = WASM_VECTOR_LEN;
+            wasm.model_setComment(retptr, this.__wbg_ptr, sheet, ptr0, len0, ptr1, len1, ptr2, len2);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Puts a data validation on the cells of `range` (null takes any off them), as one undoable step.
      * @param {number} sheet
      * @param {string} range
@@ -2231,6 +2383,27 @@ export class Model {
         }
     }
     /**
+     * Puts a link on the cells of `cell_ref` (null takes the links off them), as one undoable step.
+     * @param {number} sheet
+     * @param {string} cell_ref
+     * @param {Hyperlink | null} link
+     */
+    setHyperlink(sheet, cell_ref, link) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            const ptr0 = passStringToWasm0(cell_ref, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.model_setHyperlink(retptr, this.__wbg_ptr, sheet, ptr0, len0, addHeapObject(link));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Sets the language of the model
      * @param {string} language
      */
@@ -2274,6 +2447,25 @@ export class Model {
         const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export, wasm.__wbindgen_export2);
         const len0 = WASM_VECTOR_LEN;
         wasm.model_setName(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * Moves or resizes a picture, as one undoable step.
+     * @param {number} sheet
+     * @param {number} index
+     * @param {Picture} place
+     */
+    setPicturePlace(sheet, index, place) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.model_setPicturePlace(retptr, this.__wbg_ptr, sheet, index, addHeapObject(place));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
     }
     /**
      * Replaces the pivot tables of a sheet, empties the cells of the old results and writes the new ones, as one undoable step.

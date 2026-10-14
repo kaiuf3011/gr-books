@@ -1704,7 +1704,7 @@ index 2da9c78..726f976 100644
  
  #[derive(Encode, Decode)]
 diff --git a/base/src/lib.rs b/base/src/lib.rs
-index 884ad80..3ed8ee2 100644
+index 884ad80..ec964f4 100644
 --- a/base/src/lib.rs
 +++ b/base/src/lib.rs
 @@ -31,6 +31,8 @@ pub mod builtin_styles;
@@ -1724,11 +1724,12 @@ index 884ad80..3ed8ee2 100644
  mod constants;
  mod cut_paste;
  mod functions;
-@@ -73,5 +76,6 @@ pub use model::FmtSettings;
+@@ -73,5 +76,7 @@ pub use model::FmtSettings;
  pub use model::Model;
  pub use user_model::BorderArea;
  pub use user_model::ClipboardData;
 +pub use user_model::tables::{range_name as table_range_name, table_rect};
++pub use user_model::objects::{format_cell_range, parse_cell_range};
  pub use user_model::UserModel;
  pub use utils::get_all_timezones;
 diff --git a/base/src/model.rs b/base/src/model.rs
@@ -1748,20 +1749,22 @@ index df0b23f..ebe3bb4 100644
                  let formula_index =
                      self.set_cell_with_formula(sheet, row, column, formula, new_style_index)?;
 diff --git a/base/src/new_empty.rs b/base/src/new_empty.rs
-index 119b7b6..28ff9dc 100644
+index 119b7b6..2f95260 100644
 --- a/base/src/new_empty.rs
 +++ b/base/src/new_empty.rs
-@@ -73,6 +73,9 @@ impl<'a> Model<'a> {
+@@ -73,6 +73,11 @@ impl<'a> Model<'a> {
              show_grid_lines: true,
              views,
              conditional_formatting: vec![],
 +            data_validations: vec![],
 +            charts: vec![],
 +            pivots: vec![],
++            hyperlinks: vec![],
++            pictures: vec![],
          }
      }
  
-@@ -185,6 +188,12 @@ impl<'a> Model<'a> {
+@@ -185,6 +190,12 @@ impl<'a> Model<'a> {
      }
  
      /// Reparses all formulas and defined names
@@ -1774,7 +1777,7 @@ index 119b7b6..28ff9dc 100644
      pub(crate) fn reset_parsed_structures(&mut self) {
          let defined_names = self.workbook.get_defined_names_with_scope();
          self.parser
-@@ -519,6 +528,33 @@ impl<'a> Model<'a> {
+@@ -519,6 +530,33 @@ impl<'a> Model<'a> {
          }
          self.workbook.defined_names = defined_names;
  
@@ -1943,16 +1946,17 @@ index 0000000..829beea
 +    assert_eq!(m._get_text("B4"), "banona");
 +}
 diff --git a/base/src/test/user_model/mod.rs b/base/src/test/user_model/mod.rs
-index 0c983fc..f5d7280 100644
+index 0c983fc..767744d 100644
 --- a/base/src/test/user_model/mod.rs
 +++ b/base/src/test/user_model/mod.rs
-@@ -2,6 +2,13 @@ mod test_add_delete_sheets;
+@@ -2,6 +2,14 @@ mod test_add_delete_sheets;
  mod test_array_formulas;
  mod test_autofill_columns;
  mod test_autofill_rows;
 +mod test_sort_rows;
 +mod test_delete_undo;
 +mod test_charts;
++mod test_objects;
 +mod test_tables;
 +mod test_merge;
 +mod test_data_validation;
@@ -2562,6 +2566,142 @@ index 0000000..f3af35c
 +    m.delete_columns(0, 2, 1).unwrap();
 +    assert!(merged(&m).is_empty());
 +}
+diff --git a/base/src/test/user_model/test_objects.rs b/base/src/test/user_model/test_objects.rs
+new file mode 100644
+index 0000000..349bcbb
+--- /dev/null
++++ b/base/src/test/user_model/test_objects.rs
+@@ -0,0 +1,130 @@
++#![allow(clippy::unwrap_used)]
++use crate::test::util::new_empty_model;
++use crate::types::{Hyperlink, Picture};
++use crate::UserModel;
++
++fn link(target: &str) -> Hyperlink {
++    Hyperlink {
++        cell_ref: String::new(),
++        target: target.to_string(),
++        location: String::new(),
++        display: "go".to_string(),
++        tooltip: String::new(),
++    }
++}
++
++fn picture() -> Picture {
++    Picture {
++        name: "Picture 1".to_string(),
++        description: String::new(),
++        format: "png".to_string(),
++        data: vec![137, 80, 78, 71, 13, 10, 26, 10],
++        from_col: 2,
++        from_row: 3,
++        from_col_off: 0,
++        from_row_off: 0,
++        to_col: 5,
++        to_row: 8,
++        to_col_off: 0,
++        to_row_off: 0,
++    }
++}
++
++#[test]
++fn a_note_is_set_replaced_removed_and_undone() {
++    let mut m = UserModel::from_model(new_empty_model());
++    m.set_comment(0, "B3", "first", "Ann").unwrap();
++    assert_eq!(m.comments(0).unwrap().len(), 1);
++    assert_eq!(m.comments(0).unwrap()[0].cell_ref, "B3");
++    m.set_comment(0, "$B$3", "second", "Ann").unwrap();
++    assert_eq!(m.comments(0).unwrap().len(), 1);
++    assert_eq!(m.comments(0).unwrap()[0].text, "second");
++    m.set_comment(0, "B3", "", "").unwrap();
++    assert!(m.comments(0).unwrap().is_empty());
++    m.undo().unwrap();
++    assert_eq!(m.comments(0).unwrap()[0].text, "second");
++    m.undo().unwrap();
++    assert_eq!(m.comments(0).unwrap()[0].text, "first");
++    m.redo().unwrap();
++    assert_eq!(m.comments(0).unwrap()[0].text, "second");
++    assert!(m.set_comment(0, "nonsense", "x", "").is_err());
++}
++
++#[test]
++fn links_replace_links_on_the_same_cells() {
++    let mut m = UserModel::from_model(new_empty_model());
++    m.set_hyperlink(0, "A1", Some(link("https://a.example"))).unwrap();
++    m.set_hyperlink(0, "A3:A4", Some(link("https://b.example"))).unwrap();
++    assert_eq!(m.hyperlinks(0).unwrap().len(), 2);
++    m.set_hyperlink(0, "A1", Some(link("https://c.example"))).unwrap();
++    let list = m.hyperlinks(0).unwrap();
++    assert_eq!(list.len(), 2);
++    assert!(list.iter().any(|l| l.cell_ref == "A1" && l.target == "https://c.example"));
++    m.set_hyperlink(0, "A4", None).unwrap(); // takes off the link that covers A3:A4
++    assert_eq!(m.hyperlinks(0).unwrap().len(), 1);
++    m.undo().unwrap();
++    assert_eq!(m.hyperlinks(0).unwrap().len(), 2);
++    assert!(m.set_hyperlink(0, "A1", Some(link(""))).is_err());
++}
++
++#[test]
++fn notes_links_and_pictures_move_with_their_rows_and_columns() {
++    let mut m = UserModel::from_model(new_empty_model());
++    m.set_comment(0, "B3", "note", "").unwrap();
++    m.set_hyperlink(0, "C5", Some(link("https://a.example"))).unwrap();
++    m.add_picture(0, picture()).unwrap();
++    m.insert_rows(0, 2, 2).unwrap();
++    assert_eq!(m.comments(0).unwrap()[0].cell_ref, "B5");
++    assert_eq!(m.hyperlinks(0).unwrap()[0].cell_ref, "C7");
++    assert_eq!(m.pictures(0).unwrap()[0].from_row, 5);
++    m.undo().unwrap();
++    assert_eq!(m.comments(0).unwrap()[0].cell_ref, "B3");
++    assert_eq!(m.hyperlinks(0).unwrap()[0].cell_ref, "C5");
++    assert_eq!(m.pictures(0).unwrap()[0].from_row, 3);
++    m.insert_columns(0, 1, 1).unwrap();
++    assert_eq!(m.comments(0).unwrap()[0].cell_ref, "C3");
++    // deleting the row of a note takes the note
++    m.delete_rows(0, 3, 1).unwrap();
++    assert!(m.comments(0).unwrap().is_empty());
++    m.undo().unwrap();
++    assert_eq!(m.comments(0).unwrap()[0].cell_ref, "C3");
++}
++
++#[test]
++fn a_picture_is_added_moved_removed_and_checked() {
++    let mut m = UserModel::from_model(new_empty_model());
++    let n = m.add_picture(0, picture()).unwrap();
++    assert_eq!(n, 0);
++    let mut moved = picture();
++    moved.from_col = 7;
++    moved.to_col = 9;
++    m.set_picture_place(0, 0, &moved).unwrap();
++    assert_eq!(m.pictures(0).unwrap()[0].from_col, 7);
++    assert_eq!(m.pictures(0).unwrap()[0].data.len(), 8, "the bytes are kept when it is moved");
++    m.undo().unwrap();
++    assert_eq!(m.pictures(0).unwrap()[0].from_col, 2);
++    m.remove_picture(0, 0).unwrap();
++    assert!(m.pictures(0).unwrap().is_empty());
++    m.undo().unwrap();
++    assert_eq!(m.pictures(0).unwrap().len(), 1);
++    let mut bad = picture();
++    bad.format = "bmp".to_string();
++    assert!(m.add_picture(0, bad).is_err());
++    let mut backwards = picture();
++    backwards.to_col = 0;
++    assert!(m.add_picture(0, backwards).is_err());
++    assert!(m.remove_picture(0, 5).is_err());
++}
++
++#[test]
++fn the_objects_survive_saving_the_model_to_bytes() {
++    let mut m = UserModel::from_model(new_empty_model());
++    m.set_comment(0, "A1", "kept", "Ann").unwrap();
++    m.set_hyperlink(0, "B2", Some(link("https://a.example"))).unwrap();
++    m.add_picture(0, picture()).unwrap();
++    let bytes = m.to_bytes();
++    let back = UserModel::from_bytes(&bytes, "en").unwrap();
++    assert_eq!(back.comments(0).unwrap()[0].text, "kept");
++    assert_eq!(back.hyperlinks(0).unwrap()[0].target, "https://a.example");
++    assert_eq!(back.pictures(0).unwrap()[0].data.len(), 8);
++}
 diff --git a/base/src/test/user_model/test_paste_special.rs b/base/src/test/user_model/test_paste_special.rs
 new file mode 100644
 index 0000000..97c7930
@@ -3084,10 +3224,10 @@ index 0000000..54bc3d7
 +    assert_eq!(back.tables(0).unwrap(), m.tables(0).unwrap());
 +}
 diff --git a/base/src/types.rs b/base/src/types.rs
-index 9531885..b8228e0 100644
+index 9531885..442716b 100644
 --- a/base/src/types.rs
 +++ b/base/src/types.rs
-@@ -199,6 +199,117 @@ pub struct Worksheet {
+@@ -199,6 +199,121 @@ pub struct Worksheet {
      /// Whether or not to show the grid lines in the worksheet
      pub show_grid_lines: bool,
      pub conditional_formatting: Vec<ConditionalFormatting>,
@@ -3096,6 +3236,10 @@ index 9531885..b8228e0 100644
 +    pub charts: Vec<Chart>,
 +    /// Pivot tables whose result is written in the cells of this sheet.
 +    pub pivots: Vec<Pivot>,
++    /// Links on cells.
++    pub hyperlinks: Vec<Hyperlink>,
++    /// Pictures floating over the sheet.
++    pub pictures: Vec<Picture>,
 +}
 +
 +/// What kind of entries a data validation lets through.
@@ -3205,9 +3349,65 @@ index 9531885..b8228e0 100644
  }
  
  /// Internal representation of Excel's sheet_data
-@@ -349,7 +460,8 @@ pub struct Comment {
+@@ -340,16 +455,63 @@ impl Default for Cell {
+     }
  }
  
+-#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
++/// A note on a cell (Excel's "Note", kept in a file as a comment).
++#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, Clone)]
++#[serde(rename_all = "camelCase")]
+ pub struct Comment {
+     pub text: String,
++    #[serde(default)]
+     pub author_name: String,
++    #[serde(default)]
+     pub author_id: Option<String>,
++    /// The cell, like "B3".
+     pub cell_ref: String,
+ }
+ 
++/// A link on a cell or a range of cells: to an address (`target`) or to a place in the workbook (`location`, like "Sheet2!A1").
++#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, Clone)]
++#[serde(rename_all = "camelCase")]
++pub struct Hyperlink {
++    /// "B3" or "B3:C5".
++    pub cell_ref: String,
++    #[serde(default)]
++    pub target: String,
++    #[serde(default)]
++    pub location: String,
++    #[serde(default)]
++    pub display: String,
++    #[serde(default)]
++    pub tooltip: String,
++}
++
++/// A picture floating over a sheet, placed from one cell (plus an offset in EMU) to another like a chart.
++#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, Clone)]
++#[serde(rename_all = "camelCase")]
++pub struct Picture {
++    pub name: String,
++    #[serde(default)]
++    pub description: String,
++    /// "png", "jpeg" or "gif".
++    pub format: String,
++    #[serde(skip)]
++    pub data: Vec<u8>,
++    pub from_col: i32,
++    pub from_row: i32,
++    #[serde(default)]
++    pub from_col_off: i32,
++    #[serde(default)]
++    pub from_row_off: i32,
++    pub to_col: i32,
++    pub to_row: i32,
++    #[serde(default)]
++    pub to_col_off: i32,
++    #[serde(default)]
++    pub to_row_off: i32,
++}
++
  // ECMA-376-1:2016 section 18.5.1.2
 -#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
 +#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, Clone)]
@@ -3215,7 +3415,7 @@ index 9531885..b8228e0 100644
  pub struct Table {
      pub name: String,
      pub display_name: String,
-@@ -362,12 +474,17 @@ pub struct Table {
+@@ -362,12 +524,17 @@ pub struct Table {
      pub totals_row_dxf_id: Option<u32>,
      pub columns: Vec<TableColumn>,
      pub style_info: TableStyleInfo,
@@ -3234,7 +3434,7 @@ index 9531885..b8228e0 100644
  pub struct TableColumn {
      pub id: u32,
      pub name: String,
-@@ -392,7 +509,8 @@ impl Default for TableColumn {
+@@ -392,7 +559,8 @@ impl Default for TableColumn {
      }
  }
  
@@ -3244,7 +3444,7 @@ index 9531885..b8228e0 100644
  pub struct TableStyleInfo {
      pub name: Option<String>,
      pub show_first_column: bool,
-@@ -760,6 +878,51 @@ pub enum BorderStyle {
+@@ -760,6 +928,51 @@ pub enum BorderStyle {
      MediumDashed,
      MediumDashDotDot,
      MediumDashDot,
@@ -3296,7 +3496,7 @@ index 9531885..b8228e0 100644
  }
  
  impl Display for BorderStyle {
-@@ -774,6 +937,10 @@ impl Display for BorderStyle {
+@@ -774,6 +987,10 @@ impl Display for BorderStyle {
              BorderStyle::Medium => write!(formatter, "medium"),
              BorderStyle::Double => write!(formatter, "double"),
              BorderStyle::Dotted => write!(formatter, "dotted"),
@@ -3307,7 +3507,7 @@ index 9531885..b8228e0 100644
          }
      }
  }
-@@ -898,3 +1065,121 @@ mod test {
+@@ -898,3 +1115,121 @@ mod test {
          assert!(!is_valid_hex_color("#ffffff00")); // with alpha channel
      }
  }
@@ -4037,7 +4237,7 @@ index 7b33693..65e98af 100644
 +    format!("{}:{}", name(r0, c0), name(r1, c1))
  }
 diff --git a/base/src/user_model/common.rs b/base/src/user_model/common.rs
-index 9d4041c..b6b364a 100644
+index 9d4041c..81038b5 100644
 --- a/base/src/user_model/common.rs
 +++ b/base/src/user_model/common.rs
 @@ -114,6 +114,12 @@ fn update_style(old_value: &Style, style_path: &str, value: &str) -> Result<Styl
@@ -4171,7 +4371,7 @@ index 9d4041c..b6b364a 100644
      /// Renames a sheet by index
      ///
      /// See also:
-@@ -1004,13 +1095,19 @@ impl<'a> UserModel<'a> {
+@@ -1004,13 +1095,20 @@ impl<'a> UserModel<'a> {
      ///
      /// See also [`Model::insert_rows`].
      pub fn insert_rows(&mut self, sheet: u32, row: i32, row_count: i32) -> Result<(), String> {
@@ -4187,12 +4387,13 @@ index 9d4041c..b6b364a 100644
 +        self.apply_merges(sheet, merges, &mut diff_list)?;
 +        self.apply_validation_shift(sheet, true, row, row_count, false, &mut diff_list)?;
 +        self.apply_chart_shift(sheet, true, row, row_count, false, &mut diff_list)?;
++        self.apply_object_shift(sheet, true, row, row_count, false, &mut diff_list)?;
 +        self.apply_table_shift(sheet, true, row, row_count, false, &mut diff_list)?;
 +        self.apply_pivot_shift(sheet, true, row, row_count, false, &mut diff_list)?;
          self.push_diff_list(diff_list);
          self.evaluate_if_not_paused();
          Ok(())
-@@ -1034,13 +1131,19 @@ impl<'a> UserModel<'a> {
+@@ -1034,13 +1132,20 @@ impl<'a> UserModel<'a> {
          column: i32,
          column_count: i32,
      ) -> Result<(), String> {
@@ -4208,12 +4409,13 @@ index 9d4041c..b6b364a 100644
 +        self.apply_merges(sheet, merges, &mut diff_list)?;
 +        self.apply_validation_shift(sheet, false, column, column_count, false, &mut diff_list)?;
 +        self.apply_chart_shift(sheet, false, column, column_count, false, &mut diff_list)?;
++        self.apply_object_shift(sheet, false, column, column_count, false, &mut diff_list)?;
 +        self.apply_table_shift(sheet, false, column, column_count, false, &mut diff_list)?;
 +        self.apply_pivot_shift(sheet, false, column, column_count, false, &mut diff_list)?;
          self.push_diff_list(diff_list);
          self.evaluate_if_not_paused();
          Ok(())
-@@ -1087,14 +1190,36 @@ impl<'a> UserModel<'a> {
+@@ -1087,14 +1192,37 @@ impl<'a> UserModel<'a> {
              });
          }
  
@@ -4247,12 +4449,13 @@ index 9d4041c..b6b364a 100644
 +        self.apply_merges(sheet, merges, &mut diff_list)?;
 +        self.apply_validation_shift(sheet, true, row, row_count, true, &mut diff_list)?;
 +        self.apply_chart_shift(sheet, true, row, row_count, true, &mut diff_list)?;
++        self.apply_object_shift(sheet, true, row, row_count, true, &mut diff_list)?;
 +        self.apply_table_shift(sheet, true, row, row_count, true, &mut diff_list)?;
 +        self.apply_pivot_shift(sheet, true, row, row_count, true, &mut diff_list)?;
          self.push_diff_list(diff_list);
          self.evaluate_if_not_paused();
          Ok(())
-@@ -1152,14 +1277,36 @@ impl<'a> UserModel<'a> {
+@@ -1152,14 +1280,37 @@ impl<'a> UserModel<'a> {
              });
          }
  
@@ -4286,16 +4489,17 @@ index 9d4041c..b6b364a 100644
 +        self.apply_merges(sheet, merges, &mut diff_list)?;
 +        self.apply_validation_shift(sheet, false, column, column_count, true, &mut diff_list)?;
 +        self.apply_chart_shift(sheet, false, column, column_count, true, &mut diff_list)?;
++        self.apply_object_shift(sheet, false, column, column_count, true, &mut diff_list)?;
 +        self.apply_table_shift(sheet, false, column, column_count, true, &mut diff_list)?;
 +        self.apply_pivot_shift(sheet, false, column, column_count, true, &mut diff_list)?;
          self.push_diff_list(diff_list);
          self.evaluate_if_not_paused();
          Ok(())
 diff --git a/base/src/user_model/history.rs b/base/src/user_model/history.rs
-index 6e0ef01..d7bc01c 100644
+index 6e0ef01..7290085 100644
 --- a/base/src/user_model/history.rs
 +++ b/base/src/user_model/history.rs
-@@ -135,6 +135,41 @@ pub(crate) enum Diff {
+@@ -135,6 +135,59 @@ pub(crate) enum Diff {
          count: i32,
          old_data: Vec<RowData>,
      },
@@ -4322,6 +4526,24 @@ index 6e0ef01..d7bc01c 100644
 +        old_value: Vec<crate::types::Chart>,
 +        new_value: Vec<crate::types::Chart>,
 +    },
++    /// The notes of a sheet before and after a change.
++    SetComments {
++        sheet: u32,
++        old_value: Vec<crate::types::Comment>,
++        new_value: Vec<crate::types::Comment>,
++    },
++    /// The links of a sheet before and after a change.
++    SetHyperlinks {
++        sheet: u32,
++        old_value: Vec<crate::types::Hyperlink>,
++        new_value: Vec<crate::types::Hyperlink>,
++    },
++    /// The pictures of a sheet before and after a change.
++    SetPictures {
++        sheet: u32,
++        old_value: Vec<crate::types::Picture>,
++        new_value: Vec<crate::types::Picture>,
++    },
 +    /// The merged ranges of a sheet (like "A1:B2") before and after a change.
 +    SetMergedCells {
 +        sheet: u32,
@@ -4338,20 +4560,374 @@ index 6e0ef01..d7bc01c 100644
          sheet: u32,
          column: i32,
 diff --git a/base/src/user_model/mod.rs b/base/src/user_model/mod.rs
-index 3d36d44..f5870f2 100644
+index 3d36d44..1050029 100644
 --- a/base/src/user_model/mod.rs
 +++ b/base/src/user_model/mod.rs
-@@ -11,6 +11,10 @@ mod named_cell_styles;
+@@ -11,6 +11,11 @@ mod named_cell_styles;
  mod sequence_detector;
  mod ui;
  mod undo_redo;
 +mod charts;
++pub mod objects;
 +mod pivots;
 +pub(crate) mod tables;
 +mod validation;
  
  pub use common::UserModel;
  
+diff --git a/base/src/user_model/objects.rs b/base/src/user_model/objects.rs
+new file mode 100644
+index 0000000..795764d
+--- /dev/null
++++ b/base/src/user_model/objects.rs
+@@ -0,0 +1,347 @@
++//! Notes, links and pictures for a user: adding, changing and removing them (undoable), and keeping them with their cells
++//! when rows and columns are inserted or deleted.
++
++use crate::{
++    expressions::utils::number_to_column,
++    types::{Comment, Hyperlink, Picture},
++    user_model::history::Diff,
++    UserModel,
++};
++
++/// The place of a cell reference such as "B3" or "$B$3" or a range "B3:C5": (first row, first column, last row, last column), 1-based.
++pub fn parse_cell_range(text: &str) -> Option<(i32, i32, i32, i32)> {
++    fn cell(s: &str) -> Option<(i32, i32)> {
++        let s = s.trim().replace('$', "");
++        let split = s.find(|c: char| c.is_ascii_digit())?;
++        let (letters, digits) = s.split_at(split);
++        if letters.is_empty() || letters.len() > 3 || !letters.chars().all(|c| c.is_ascii_alphabetic()) {
++            return None;
++        }
++        let row: i32 = digits.parse().ok()?;
++        let col = letters.to_ascii_uppercase().chars().fold(0i32, |n, c| n * 26 + (c as i32 - 64));
++        if row < 1 || col < 1 {
++            return None;
++        }
++        Some((row, col))
++    }
++    let (a, b) = match text.split_once(':') {
++        Some((a, b)) => (cell(a)?, cell(b)?),
++        None => {
++            let c = cell(text)?;
++            (c, c)
++        }
++    };
++    Some((a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)))
++}
++
++/// "B3" or "B3:C5".
++pub fn format_cell_range(r0: i32, c0: i32, r1: i32, c1: i32) -> String {
++    let name = |r: i32, c: i32| format!("{}{}", number_to_column(c).unwrap_or_default(), r);
++    if r0 == r1 && c0 == c1 {
++        name(r0, c0)
++    } else {
++        format!("{}:{}", name(r0, c0), name(r1, c1))
++    }
++}
++
++/// A cell reference (or range) after rows or columns are inserted or deleted at `at` (1-based); None when it is gone.
++pub fn shift_cell_ref(text: &str, rows: bool, at: i32, count: i32, delete: bool) -> Option<String> {
++    let (mut r0, mut c0, mut r1, mut c1) = parse_cell_range(text)?;
++    let (a, b) = if rows { (&mut r0, &mut r1) } else { (&mut c0, &mut c1) };
++    if delete {
++        let last = at + count - 1;
++        if *a >= at && *b <= last {
++            return None;
++        }
++        let na = if *a < at { *a } else if *a <= last { at } else { *a - count };
++        let nb = if *b < at { *b } else if *b <= last { at - 1 } else { *b - count };
++        if nb < na {
++            return None;
++        }
++        *a = na;
++        *b = nb;
++    } else {
++        if *a >= at {
++            *a += count;
++        }
++        if *b >= at {
++            *b += count;
++        }
++    }
++    Some(format_cell_range(r0, c0, r1, c1))
++}
++
++/// The corners of a picture (0-based, like a chart's) after rows or columns are inserted or deleted on its sheet.
++pub fn shift_picture(p: &Picture, rows: bool, at: i32, count: i32, delete: bool) -> Picture {
++    let mut q = p.clone();
++    let (a, b) = if rows { (&mut q.from_row, &mut q.to_row) } else { (&mut q.from_col, &mut q.to_col) };
++    let (mut x, mut y) = (*a + 1, *b + 1);
++    if delete {
++        let last = at + count - 1;
++        let fix = |v: i32| if v < at { v } else if v <= last { at } else { v - count };
++        x = fix(x);
++        y = fix(y);
++        if y < x {
++            y = x;
++        }
++    } else {
++        if x >= at {
++            x += count;
++        }
++        if y >= at {
++            y += count;
++        }
++    }
++    *a = x - 1;
++    *b = y - 1;
++    q
++}
++
++const MAX_NOTE: usize = 32_767;
++const MAX_PICTURE_BYTES: usize = 20 * 1024 * 1024;
++
++impl<'a> UserModel<'a> {
++    /// The notes of a sheet.
++    pub fn comments(&self, sheet: u32) -> Result<Vec<Comment>, String> {
++        Ok(self.model.workbook.worksheet(sheet)?.comments.clone())
++    }
++
++    /// Gives a cell a note, or (with empty text) takes its note away. One undoable step.
++    pub fn set_comment(&mut self, sheet: u32, cell_ref: &str, text: &str, author: &str) -> Result<(), String> {
++        let (r, c, _, _) = parse_cell_range(cell_ref).ok_or_else(|| format!("'{cell_ref}' is not a cell"))?;
++        let key = format_cell_range(r, c, r, c);
++        if text.chars().count() > MAX_NOTE {
++            return Err(format!("A note can have at most {MAX_NOTE} characters"));
++        }
++        let old = self.model.workbook.worksheet(sheet)?.comments.clone();
++        let mut new: Vec<Comment> = old
++            .iter()
++            .filter(|n| parse_cell_range(&n.cell_ref).map(|p| format_cell_range(p.0, p.1, p.0, p.1)) != Some(key.clone()))
++            .cloned()
++            .collect();
++        if !text.is_empty() {
++            let author_name = old
++                .iter()
++                .find(|n| n.cell_ref.eq_ignore_ascii_case(&key))
++                .map(|n| n.author_name.clone())
++                .filter(|a| author.is_empty() || a == author)
++                .unwrap_or_else(|| author.to_string());
++            new.push(Comment {
++                text: text.to_string(),
++                author_name,
++                author_id: None,
++                cell_ref: key,
++            });
++        }
++        self.replace_comments(sheet, old, new)
++    }
++
++    fn replace_comments(&mut self, sheet: u32, old: Vec<Comment>, new: Vec<Comment>) -> Result<(), String> {
++        if old == new {
++            return Ok(());
++        }
++        self.model.workbook.worksheet_mut(sheet)?.comments = new.clone();
++        self.push_diff_list(vec![Diff::SetComments {
++            sheet,
++            old_value: old,
++            new_value: new,
++        }]);
++        Ok(())
++    }
++
++    /// The links of a sheet.
++    pub fn hyperlinks(&self, sheet: u32) -> Result<Vec<Hyperlink>, String> {
++        Ok(self.model.workbook.worksheet(sheet)?.hyperlinks.clone())
++    }
++
++    /// Puts a link on the cells of `cell_ref`, replacing links that cover the same cells; with `None` takes the links off them.
++    /// One undoable step.
++    pub fn set_hyperlink(&mut self, sheet: u32, cell_ref: &str, link: Option<Hyperlink>) -> Result<(), String> {
++        let (r0, c0, r1, c1) = parse_cell_range(cell_ref).ok_or_else(|| format!("'{cell_ref}' is not a cell or a range of cells"))?;
++        if let Some(l) = &link {
++            if l.target.trim().is_empty() && l.location.trim().is_empty() {
++                return Err("A link needs an address or a place in the workbook".to_string());
++            }
++            if l.target.chars().count() > 2083 {
++                return Err("An address can have at most 2083 characters".to_string());
++            }
++        }
++        let old = self.model.workbook.worksheet(sheet)?.hyperlinks.clone();
++        // links that touch the cells are replaced
++        let mut new: Vec<Hyperlink> = old
++            .iter()
++            .filter(|h| match parse_cell_range(&h.cell_ref) {
++                Some((a, b, c, d)) => c < r0 || a > r1 || d < c0 || b > c1,
++                None => true,
++            })
++            .cloned()
++            .collect();
++        if let Some(mut l) = link {
++            l.cell_ref = format_cell_range(r0, c0, r1, c1);
++            new.push(l);
++        }
++        if old == new {
++            return Ok(());
++        }
++        self.model.workbook.worksheet_mut(sheet)?.hyperlinks = new.clone();
++        self.push_diff_list(vec![Diff::SetHyperlinks {
++            sheet,
++            old_value: old,
++            new_value: new,
++        }]);
++        Ok(())
++    }
++
++    /// The pictures of a sheet (with their bytes).
++    pub fn pictures(&self, sheet: u32) -> Result<Vec<Picture>, String> {
++        Ok(self.model.workbook.worksheet(sheet)?.pictures.clone())
++    }
++
++    fn replace_pictures(&mut self, sheet: u32, new: Vec<Picture>) -> Result<(), String> {
++        let old = self.model.workbook.worksheet(sheet)?.pictures.clone();
++        if old == new {
++            return Ok(());
++        }
++        self.model.workbook.worksheet_mut(sheet)?.pictures = new.clone();
++        self.push_diff_list(vec![Diff::SetPictures {
++            sheet,
++            old_value: old,
++            new_value: new,
++        }]);
++        Ok(())
++    }
++
++    /// Adds a picture. One undoable step. Returns its number.
++    pub fn add_picture(&mut self, sheet: u32, picture: Picture) -> Result<usize, String> {
++        check_picture(&picture)?;
++        let mut list = self.model.workbook.worksheet(sheet)?.pictures.clone();
++        list.push(picture);
++        let n = list.len() - 1;
++        self.replace_pictures(sheet, list)?;
++        Ok(n)
++    }
++
++    /// Moves or resizes a picture (the corners of `place` are used; its bytes are not). One undoable step.
++    pub fn set_picture_place(&mut self, sheet: u32, index: usize, place: &Picture) -> Result<(), String> {
++        let mut list = self.model.workbook.worksheet(sheet)?.pictures.clone();
++        let p = list.get_mut(index).ok_or_else(|| "That picture does not exist".to_string())?;
++        p.from_col = place.from_col;
++        p.from_row = place.from_row;
++        p.from_col_off = place.from_col_off;
++        p.from_row_off = place.from_row_off;
++        p.to_col = place.to_col;
++        p.to_row = place.to_row;
++        p.to_col_off = place.to_col_off;
++        p.to_row_off = place.to_row_off;
++        p.description = place.description.clone();
++        let copy = p.clone();
++        check_picture(&copy)?;
++        self.replace_pictures(sheet, list)
++    }
++
++    /// Takes a picture away. One undoable step.
++    pub fn remove_picture(&mut self, sheet: u32, index: usize) -> Result<(), String> {
++        let mut list = self.model.workbook.worksheet(sheet)?.pictures.clone();
++        if index >= list.len() {
++            return Err("That picture does not exist".to_string());
++        }
++        list.remove(index);
++        self.replace_pictures(sheet, list)
++    }
++
++    /// Moves the notes, links and pictures of `sheet` with their cells when rows (or columns) are inserted or deleted at `at`.
++    pub(crate) fn apply_object_shift(
++        &mut self,
++        sheet: u32,
++        rows: bool,
++        at: i32,
++        count: i32,
++        delete: bool,
++        diff_list: &mut Vec<Diff>,
++    ) -> Result<(), String> {
++        let ws = self.model.workbook.worksheet(sheet)?;
++        let old_notes = ws.comments.clone();
++        let old_links = ws.hyperlinks.clone();
++        let old_pics = ws.pictures.clone();
++        let notes: Vec<Comment> = old_notes
++            .iter()
++            .filter_map(|n| {
++                let r = shift_cell_ref(&n.cell_ref, rows, at, count, delete)?;
++                Some(Comment { cell_ref: r, ..n.clone() })
++            })
++            .collect();
++        let links: Vec<Hyperlink> = old_links
++            .iter()
++            .filter_map(|h| {
++                let r = shift_cell_ref(&h.cell_ref, rows, at, count, delete)?;
++                Some(Hyperlink { cell_ref: r, ..h.clone() })
++            })
++            .collect();
++        let pics: Vec<Picture> = old_pics.iter().map(|p| shift_picture(p, rows, at, count, delete)).collect();
++        let ws = self.model.workbook.worksheet_mut(sheet)?;
++        if notes != old_notes {
++            ws.comments = notes.clone();
++            diff_list.push(Diff::SetComments {
++                sheet,
++                old_value: old_notes,
++                new_value: notes,
++            });
++        }
++        if links != old_links {
++            ws.hyperlinks = links.clone();
++            diff_list.push(Diff::SetHyperlinks {
++                sheet,
++                old_value: old_links,
++                new_value: links,
++            });
++        }
++        if pics != old_pics {
++            ws.pictures = pics.clone();
++            diff_list.push(Diff::SetPictures {
++                sheet,
++                old_value: old_pics,
++                new_value: pics,
++            });
++        }
++        Ok(())
++    }
++}
++
++fn check_picture(p: &Picture) -> Result<(), String> {
++    if !matches!(p.format.as_str(), "png" | "jpeg" | "gif") {
++        return Err("A picture must be a PNG, JPEG or GIF".to_string());
++    }
++    if p.data.len() > MAX_PICTURE_BYTES {
++        return Err("A picture can be at most 20 MB".to_string());
++    }
++    if p.to_col < p.from_col || p.to_row < p.from_row || p.from_col < 0 || p.from_row < 0 {
++        return Err("A picture cannot end before it starts, or start outside the sheet".to_string());
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn cell_references_are_read_written_and_shifted() {
++        assert_eq!(parse_cell_range("B3"), Some((3, 2, 3, 2)));
++        assert_eq!(parse_cell_range("$C$5:B2"), Some((2, 2, 5, 3)));
++        assert_eq!(parse_cell_range("nonsense"), None);
++        assert_eq!(parse_cell_range("A0"), None);
++        assert_eq!(format_cell_range(3, 2, 3, 2), "B3");
++        assert_eq!(format_cell_range(2, 2, 5, 3), "B2:C5");
++        // inserting two rows at row 3
++        assert_eq!(shift_cell_ref("B3", true, 3, 2, false), Some("B5".to_string()));
++        assert_eq!(shift_cell_ref("B2", true, 3, 2, false), Some("B2".to_string()));
++        assert_eq!(shift_cell_ref("B2:B4", true, 3, 2, false), Some("B2:B6".to_string()));
++        // deleting rows 3 and 4
++        assert_eq!(shift_cell_ref("B3", true, 3, 2, true), None);
++        assert_eq!(shift_cell_ref("B5", true, 3, 2, true), Some("B3".to_string()));
++        assert_eq!(shift_cell_ref("B2:B5", true, 3, 2, true), Some("B2:B3".to_string()));
++        // columns
++        assert_eq!(shift_cell_ref("C1", false, 2, 1, false), Some("D1".to_string()));
++        assert_eq!(shift_cell_ref("C1", false, 3, 1, true), None);
++    }
++}
 diff --git a/base/src/user_model/pivots.rs b/base/src/user_model/pivots.rs
 new file mode 100644
 index 0000000..dcb12e6
@@ -4988,10 +5564,10 @@ index 0000000..13dd00f
 +    }
 +}
 diff --git a/base/src/user_model/undo_redo.rs b/base/src/user_model/undo_redo.rs
-index 3c9c3a0..bb0e790 100644
+index 3c9c3a0..0c85c46 100644
 --- a/base/src/user_model/undo_redo.rs
 +++ b/base/src/user_model/undo_redo.rs
-@@ -243,6 +243,27 @@ impl<'a> UserModel<'a> {
+@@ -243,6 +243,36 @@ impl<'a> UserModel<'a> {
                      self.model.delete_rows(*sheet, *row, *count)?;
                      needs_evaluation = true;
                  }
@@ -5003,6 +5579,15 @@ index 3c9c3a0..bb0e790 100644
 +                }
 +                Diff::SetCharts { sheet, old_value, .. } => {
 +                    self.model.workbook.worksheet_mut(*sheet)?.charts = old_value.clone();
++                }
++                Diff::SetComments { sheet, old_value, .. } => {
++                    self.model.workbook.worksheet_mut(*sheet)?.comments = old_value.clone();
++                }
++                Diff::SetHyperlinks { sheet, old_value, .. } => {
++                    self.model.workbook.worksheet_mut(*sheet)?.hyperlinks = old_value.clone();
++                }
++                Diff::SetPictures { sheet, old_value, .. } => {
++                    self.model.workbook.worksheet_mut(*sheet)?.pictures = old_value.clone();
 +                }
 +                Diff::SetDataValidations { sheet, old_value, .. } => {
 +                    self.model.workbook.worksheet_mut(*sheet)?.data_validations = old_value.clone();
@@ -5019,7 +5604,7 @@ index 3c9c3a0..bb0e790 100644
                  Diff::DeleteRows {
                      sheet,
                      row,
-@@ -767,6 +788,22 @@ impl<'a> UserModel<'a> {
+@@ -767,6 +797,31 @@ impl<'a> UserModel<'a> {
                      self.model.insert_rows(*sheet, *row, *count)?;
                      needs_evaluation = true;
                  }
@@ -5032,6 +5617,15 @@ index 3c9c3a0..bb0e790 100644
 +                }
 +                Diff::SetCharts { sheet, new_value, .. } => {
 +                    self.model.workbook.worksheet_mut(*sheet)?.charts = new_value.clone();
++                }
++                Diff::SetComments { sheet, new_value, .. } => {
++                    self.model.workbook.worksheet_mut(*sheet)?.comments = new_value.clone();
++                }
++                Diff::SetHyperlinks { sheet, new_value, .. } => {
++                    self.model.workbook.worksheet_mut(*sheet)?.hyperlinks = new_value.clone();
++                }
++                Diff::SetPictures { sheet, new_value, .. } => {
++                    self.model.workbook.worksheet_mut(*sheet)?.pictures = new_value.clone();
 +                }
 +                Diff::SetDataValidations { sheet, new_value, .. } => {
 +                    self.model.workbook.worksheet_mut(*sheet)?.data_validations = new_value.clone();
@@ -5217,10 +5811,10 @@ index 947dca8..0a7565c 100644
  wasm-bindgen = "0.2.100"
  serde-wasm-bindgen = "0.4"
 diff --git a/bindings/wasm/src/lib.rs b/bindings/wasm/src/lib.rs
-index 5ebb716..270307e 100644
+index 5ebb716..9a0e18d 100644
 --- a/bindings/wasm/src/lib.rs
 +++ b/bindings/wasm/src/lib.rs
-@@ -113,6 +113,82 @@ fn leak_str(s: &str) -> &'static str {
+@@ -113,6 +113,113 @@ fn leak_str(s: &str) -> &'static str {
      Box::leak(s.to_owned().into_boxed_str())
  }
  
@@ -5300,10 +5894,41 @@ index 5ebb716..270307e 100644
 +    deco: Vec<Deco>,
 +}
 +
++/// A picture without its bytes, with their size and a fingerprint (to see whether they changed).
++#[derive(Serialize)]
++#[serde(rename_all = "camelCase")]
++struct PictureInfo {
++    name: String,
++    description: String,
++    format: String,
++    from_col: i32,
++    from_row: i32,
++    from_col_off: i32,
++    from_row_off: i32,
++    to_col: i32,
++    to_row: i32,
++    to_col_off: i32,
++    to_row_off: i32,
++    size: u32,
++    key: u32,
++}
++
++/// The length and about four thousand bytes spread over the data, mixed into one number.
++fn fingerprint(data: &[u8]) -> u32 {
++    let mut h: u32 = 2166136261 ^ data.len() as u32;
++    let step = (data.len() / 4096).max(1);
++    let mut i = 0;
++    while i < data.len() {
++        h = (h ^ data[i] as u32).wrapping_mul(16777619);
++        i += step;
++    }
++    h
++}
++
  #[wasm_bindgen]
  pub struct Model {
      model: BaseModel<'static>,
-@@ -136,6 +212,164 @@ impl Model {
+@@ -136,6 +243,164 @@ impl Model {
          Ok(Model { model })
      }
  
@@ -5468,7 +6093,7 @@ index 5ebb716..270307e 100644
      pub fn from_bytes(bytes: &[u8], language_id: &str) -> Result<Model, JsError> {
          let language_id = leak_str(language_id);
          let model = BaseModel::from_bytes(bytes, language_id).map_err(to_js_error)?;
-@@ -898,6 +1132,382 @@ impl Model {
+@@ -898,6 +1163,485 @@ impl Model {
              .map_err(|e| to_js_error(e.to_string()))
      }
  
@@ -5803,6 +6428,109 @@ index 5ebb716..270307e 100644
 +        self.model.set_charts(sheet, charts).map_err(to_js_error)
 +    }
 +
++    /// The notes of a sheet.
++    #[wasm_bindgen(js_name = "getComments", unchecked_return_type = "Comment[]")]
++    pub fn get_comments(&self, sheet: u32) -> Result<JsValue, JsError> {
++        let list = self.model.comments(sheet).map_err(to_js_error)?;
++        serde_wasm_bindgen::to_value(&list).map_err(|e| to_js_error(e.to_string()))
++    }
++
++    /// Gives a cell a note, or (with empty text) takes its note away, as one undoable step.
++    #[wasm_bindgen(js_name = "setComment")]
++    pub fn set_comment(&mut self, sheet: u32, cell_ref: &str, text: &str, author: &str) -> Result<(), JsError> {
++        self.model.set_comment(sheet, cell_ref, text, author).map_err(to_js_error)
++    }
++
++    /// The links of a sheet.
++    #[wasm_bindgen(js_name = "getHyperlinks", unchecked_return_type = "Hyperlink[]")]
++    pub fn get_hyperlinks(&self, sheet: u32) -> Result<JsValue, JsError> {
++        let list = self.model.hyperlinks(sheet).map_err(to_js_error)?;
++        serde_wasm_bindgen::to_value(&list).map_err(|e| to_js_error(e.to_string()))
++    }
++
++    /// Puts a link on the cells of `cell_ref` (null takes the links off them), as one undoable step.
++    #[wasm_bindgen(js_name = "setHyperlink")]
++    pub fn set_hyperlink(
++        &mut self,
++        sheet: u32,
++        cell_ref: &str,
++        #[wasm_bindgen(unchecked_param_type = "Hyperlink | null")] link: JsValue,
++    ) -> Result<(), JsError> {
++        let link: Option<ironcalc_base::types::Hyperlink> = if link.is_null() || link.is_undefined() {
++            None
++        } else {
++            Some(serde_wasm_bindgen::from_value(link).map_err(|e| to_js_error(e.to_string()))?)
++        };
++        self.model.set_hyperlink(sheet, cell_ref, link).map_err(to_js_error)
++    }
++
++    /// The pictures of a sheet, without their bytes (see `getPictureData`), with the size and a fingerprint of each.
++    #[wasm_bindgen(js_name = "getPictures", unchecked_return_type = "PictureInfo[]")]
++    pub fn get_pictures(&self, sheet: u32) -> Result<JsValue, JsError> {
++        let list = self.model.pictures(sheet).map_err(to_js_error)?;
++        let info: Vec<PictureInfo> = list
++            .iter()
++            .map(|p| PictureInfo {
++                name: p.name.clone(),
++                description: p.description.clone(),
++                format: p.format.clone(),
++                from_col: p.from_col,
++                from_row: p.from_row,
++                from_col_off: p.from_col_off,
++                from_row_off: p.from_row_off,
++                to_col: p.to_col,
++                to_row: p.to_row,
++                to_col_off: p.to_col_off,
++                to_row_off: p.to_row_off,
++                size: p.data.len() as u32,
++                key: fingerprint(&p.data),
++            })
++            .collect();
++        serde_wasm_bindgen::to_value(&info).map_err(|e| to_js_error(e.to_string()))
++    }
++
++    /// The bytes of a picture.
++    #[wasm_bindgen(js_name = "getPictureData")]
++    pub fn get_picture_data(&self, sheet: u32, index: u32) -> Result<Vec<u8>, JsError> {
++        let list = self.model.pictures(sheet).map_err(to_js_error)?;
++        list.get(index as usize)
++            .map(|p| p.data.clone())
++            .ok_or_else(|| to_js_error("That picture does not exist".to_string()))
++    }
++
++    /// Adds a picture (`place` says its name, format and corners), as one undoable step. Returns its number.
++    #[wasm_bindgen(js_name = "addPicture")]
++    pub fn add_picture(
++        &mut self,
++        sheet: u32,
++        #[wasm_bindgen(unchecked_param_type = "Picture")] place: JsValue,
++        data: Vec<u8>,
++    ) -> Result<u32, JsError> {
++        let mut picture: ironcalc_base::types::Picture =
++            serde_wasm_bindgen::from_value(place).map_err(|e| to_js_error(e.to_string()))?;
++        picture.data = data;
++        self.model.add_picture(sheet, picture).map(|n| n as u32).map_err(to_js_error)
++    }
++
++    /// Moves or resizes a picture, as one undoable step.
++    #[wasm_bindgen(js_name = "setPicturePlace")]
++    pub fn set_picture_place(
++        &mut self,
++        sheet: u32,
++        index: u32,
++        #[wasm_bindgen(unchecked_param_type = "Picture")] place: JsValue,
++    ) -> Result<(), JsError> {
++        let picture: ironcalc_base::types::Picture =
++            serde_wasm_bindgen::from_value(place).map_err(|e| to_js_error(e.to_string()))?;
++        self.model.set_picture_place(sheet, index as usize, &picture).map_err(to_js_error)
++    }
++
++    /// Takes a picture away, as one undoable step.
++    #[wasm_bindgen(js_name = "removePicture")]
++    pub fn remove_picture(&mut self, sheet: u32, index: u32) -> Result<(), JsError> {
++        self.model.remove_picture(sheet, index as usize).map_err(to_js_error)
++    }
++
 +    /// The data validations of a sheet.
 +    #[wasm_bindgen(js_name = "getDataValidations", unchecked_return_type = "DataValidation[]")]
 +    pub fn get_data_validations(&self, sheet: u32) -> Result<JsValue, JsError> {
@@ -5851,7 +6579,7 @@ index 5ebb716..270307e 100644
      #[wasm_bindgen(js_name = "pasteCsvText")]
      pub fn paste_csv_string(
          &mut self,
-@@ -1252,3 +1862,45 @@ impl Model {
+@@ -1252,3 +1996,45 @@ impl Model {
          self.model.move_sheet(sheet, new_index).map_err(to_js_error)
      }
  }
@@ -6011,10 +6739,10 @@ index fecb385..3630919 100644
  }
 diff --git a/xlsx/src/export/charts.rs b/xlsx/src/export/charts.rs
 new file mode 100644
-index 0000000..0fd094f
+index 0000000..10c5f8a
 --- /dev/null
 +++ b/xlsx/src/export/charts.rs
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,172 @@
 +//! Charts as files spell them: the drawing that places them on a sheet and one chart part each.
 +
 +use ironcalc_base::types::{Chart, ChartGrouping, ChartKind, ChartLegend, ChartSeries};
@@ -6026,11 +6754,14 @@ index 0000000..0fd094f
 +const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 +const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 +
-+/// The drawing part for the charts of one sheet; chart `i` is related as `rId{i+1}`.
-+pub(crate) fn drawing_xml(charts: &[Chart]) -> String {
++/// The drawing part for the charts and pictures of one sheet; chart `i` is related as `rId{i+1}`, then the pictures follow.
++pub(crate) fn drawing_xml(charts: &[Chart], pictures: &[ironcalc_base::types::Picture]) -> String {
 +    let mut out = format!(
 +        "{XML_DECLARATION}\n<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"{NS_A}\">"
 +    );
++    for (j, p) in pictures.iter().enumerate() {
++        out.push_str(&super::objects::picture_anchor(p, charts.len() + j + 1, charts.len() + j + 2));
++    }
 +    for (i, c) in charts.iter().enumerate() {
 +        out.push_str(&format!(
 +            "<xdr:twoCellAnchor editAs=\"twoCell\"><xdr:from><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:from>\
@@ -6185,10 +6916,10 @@ index 0000000..0fd094f
 +    )
 +}
 diff --git a/xlsx/src/export/mod.rs b/xlsx/src/export/mod.rs
-index c3277f0..9c1e5f4 100644
+index c3277f0..155ca69 100644
 --- a/xlsx/src/export/mod.rs
 +++ b/xlsx/src/export/mod.rs
-@@ -1,6 +1,7 @@
+@@ -1,13 +1,16 @@
  #![allow(clippy::unwrap_used)]
  
  mod _rels;
@@ -6196,7 +6927,8 @@ index c3277f0..9c1e5f4 100644
  mod conditional_formatting;
  mod doc_props;
  mod dxfs_styles;
-@@ -8,6 +9,7 @@ mod escape;
+ mod escape;
++mod objects;
  mod shared_strings;
  mod styles;
  mod styles_util;
@@ -6204,26 +6936,45 @@ index c3277f0..9c1e5f4 100644
  mod theme;
  mod workbook;
  mod workbook_xml_rels;
-@@ -46,6 +48,32 @@ fn get_content_types_xml(workbook: &Workbook) -> String {
+@@ -46,6 +49,51 @@ fn get_content_types_xml(workbook: &Workbook) -> String {
          );
          content.push(sheet);
      }
 +    let mut chart_no = 0;
 +    let mut drawing_no = 0;
++    let mut comments_no = 0;
++    let mut formats: Vec<&str> = Vec::new();
 +    for sheet in &workbook.worksheets {
-+        if sheet.charts.is_empty() {
-+            continue;
-+        }
-+        drawing_no += 1;
-+        content.push(format!(
-+            r#"<Override PartName="/xl/drawings/drawing{drawing_no}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>"#
-+        ));
-+        for _ in &sheet.charts {
-+            chart_no += 1;
++        if objects::has_drawing(sheet) {
++            drawing_no += 1;
 +            content.push(format!(
-+                r#"<Override PartName="/xl/charts/chart{chart_no}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#
++                r#"<Override PartName="/xl/drawings/drawing{drawing_no}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>"#
++            ));
++            for _ in &sheet.charts {
++                chart_no += 1;
++                content.push(format!(
++                    r#"<Override PartName="/xl/charts/chart{chart_no}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#
++                ));
++            }
++            for p in &sheet.pictures {
++                let ext = objects::extension(p);
++                if !formats.contains(&ext) {
++                    formats.push(ext);
++                }
++            }
++        }
++        if !sheet.comments.is_empty() {
++            comments_no += 1;
++            content.push(format!(
++                r#"<Override PartName="/xl/comments{comments_no}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>"#
 +            ));
 +        }
++    }
++    for ext in formats {
++        content.push(format!(r#"<Default Extension="{ext}" ContentType="image/{ext}"/>"#));
++    }
++    if comments_no > 0 {
++        content.push(r#"<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>"#.to_string());
 +    }
 +    let mut table_no = 0;
 +    for sheet in &workbook.worksheets {
@@ -6237,7 +6988,7 @@ index c3277f0..9c1e5f4 100644
      content.push(
          r#"<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>"#.to_string(),
      );
-@@ -139,11 +167,73 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
+@@ -139,11 +187,84 @@ pub fn save_xlsx_to_writer<W: Write + Seek>(model: &Model, writer: W) -> Result<
                  &model.parsed_formulas[sheet_index],
                  sheet_dimension_str,
                  is_sheet_selected,
@@ -6261,56 +7012,267 @@ index c3277f0..9c1e5f4 100644
 +        )?;
 +    }
 +
-+    // charts and tables: a rels part for each sheet that has some, a drawing and a part for each chart, a part for each table
++    // drawings (charts and pictures), tables, notes and links: a rels part for each sheet that has some
 +    let mut drawing_no = 0;
 +    let mut chart_no = 0;
 +    let mut table_no = 0;
++    let mut picture_no = 0;
++    let mut comments_no = 0;
 +    for (sheet_index, worksheet) in workbook.worksheets.iter().enumerate() {
 +        let sheet_tables = tables::tables_of_sheet(&workbook.tables, &worksheet.name);
-+        if worksheet.charts.is_empty() && sheet_tables.is_empty() {
++        let rels = objects::plan(worksheet, sheet_tables.len());
++        if rels.count == 0 {
 +            continue;
 +        }
-+        let mut sheet_rels = format!("{XML_DECLARATION}\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
-+        let mut next_id = 1;
-+        if !worksheet.charts.is_empty() {
++        if rels.drawing.is_some() {
 +            drawing_no += 1;
-+            sheet_rels.push_str(&format!(
-+                "<Relationship Id=\"rId{next_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing\" Target=\"../drawings/drawing{drawing_no}.xml\"/>"
-+            ));
-+            next_id += 1;
 +            zip.start_file(format!("xl/drawings/drawing{drawing_no}.xml"), options)?;
-+            zip.write_all(charts::drawing_xml(&worksheet.charts).as_bytes())?;
-+            let mut rels = format!("{XML_DECLARATION}\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
++            zip.write_all(charts::drawing_xml(&worksheet.charts, &worksheet.pictures).as_bytes())?;
++            let mut drels = format!("{XML_DECLARATION}\n<Relationships xmlns=\"{}\">", objects::REL_NS);
 +            for (i, chart) in worksheet.charts.iter().enumerate() {
 +                chart_no += 1;
-+                rels.push_str(&format!(
++                drels.push_str(&format!(
 +                    "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart\" Target=\"../charts/chart{chart_no}.xml\"/>",
 +                    i + 1
 +                ));
 +                zip.start_file(format!("xl/charts/chart{chart_no}.xml"), options)?;
 +                zip.write_all(charts::chart_xml(chart).as_bytes())?;
 +            }
-+            rels.push_str("</Relationships>");
++            for (j, pic) in worksheet.pictures.iter().enumerate() {
++                picture_no += 1;
++                let ext = objects::extension(pic);
++                drels.push_str(&format!(
++                    "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/image{picture_no}.{ext}\"/>",
++                    worksheet.charts.len() + j + 1
++                ));
++                zip.start_file(format!("xl/media/image{picture_no}.{ext}"), options)?;
++                zip.write_all(&pic.data)?;
++            }
++            drels.push_str("</Relationships>");
 +            zip.start_file(format!("xl/drawings/_rels/drawing{drawing_no}.xml.rels"), options)?;
-+            zip.write_all(rels.as_bytes())?;
++            zip.write_all(drels.as_bytes())?;
 +        }
++        let mut table_nos = Vec::new();
 +        for table in sheet_tables {
 +            table_no += 1;
-+            sheet_rels.push_str(&format!(
-+                "<Relationship Id=\"rId{next_id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/table\" Target=\"../tables/table{table_no}.xml\"/>"
-+            ));
-+            next_id += 1;
++            table_nos.push(table_no);
 +            zip.start_file(format!("xl/tables/table{table_no}.xml"), options)?;
 +            zip.write_all(tables::table_xml(table_no, table).as_bytes())?;
 +        }
-+        sheet_rels.push_str("</Relationships>");
++        if rels.comments.is_some() {
++            comments_no += 1;
++            zip.start_file(format!("xl/comments{comments_no}.xml"), options)?;
++            zip.write_all(objects::comments_xml(worksheet).as_bytes())?;
++            zip.start_file(format!("xl/drawings/vmlDrawing{comments_no}.vml"), options)?;
++            zip.write_all(objects::vml_xml(worksheet, comments_no).as_bytes())?;
++        }
 +        zip.start_file(format!("xl/worksheets/_rels/sheet{}.xml.rels", sheet_index + 1), options)?;
-+        zip.write_all(sheet_rels.as_bytes())?;
++        zip.write_all(objects::sheet_rels_xml(worksheet, &rels, drawing_no, &table_nos, comments_no).as_bytes())?;
 +    }
 +
      let writer = zip.finish()?;
      Ok(writer)
  }
+diff --git a/xlsx/src/export/objects.rs b/xlsx/src/export/objects.rs
+new file mode 100644
+index 0000000..083499b
+--- /dev/null
++++ b/xlsx/src/export/objects.rs
+@@ -0,0 +1,194 @@
++//! Links, notes and pictures as files spell them, and the numbering of the relationships of a sheet.
++
++use ironcalc_base::types::{Hyperlink, Picture, Worksheet};
++use ironcalc_base::{format_cell_range, parse_cell_range};
++
++use super::escape::escape_xml;
++use super::xml_constants::XML_DECLARATION;
++
++pub(crate) const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
++const OFFICE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
++
++/// The relationship numbers of one sheet, so that the sheet and its rels part agree.
++#[derive(Debug, Default, Clone)]
++pub(crate) struct SheetRels {
++    pub drawing: Option<usize>,
++    pub tables: Vec<usize>,
++    /// For each link of the sheet: the number of its relationship (None for a link inside the workbook).
++    pub links: Vec<Option<usize>>,
++    pub comments: Option<usize>,
++    pub vml: Option<usize>,
++    pub count: usize,
++}
++
++pub(crate) fn has_drawing(ws: &Worksheet) -> bool {
++    !ws.charts.is_empty() || !ws.pictures.is_empty()
++}
++
++fn is_external(h: &Hyperlink) -> bool {
++    !h.target.trim().is_empty()
++}
++
++pub(crate) fn plan(ws: &Worksheet, table_count: usize) -> SheetRels {
++    let mut n = 0;
++    let mut next = || {
++        n += 1;
++        n
++    };
++    let mut r = SheetRels::default();
++    if has_drawing(ws) {
++        r.drawing = Some(next());
++    }
++    for _ in 0..table_count {
++        r.tables.push(next());
++    }
++    for h in &ws.hyperlinks {
++        r.links.push(if is_external(h) { Some(next()) } else { None });
++    }
++    if !ws.comments.is_empty() {
++        r.comments = Some(next());
++        r.vml = Some(next());
++    }
++    r.count = n;
++    r
++}
++
++/// `<hyperlinks>` of a sheet (nothing when it has no links).
++pub(crate) fn hyperlinks_xml(ws: &Worksheet, rels: &SheetRels) -> String {
++    if ws.hyperlinks.is_empty() {
++        return String::new();
++    }
++    let mut out = String::from("<hyperlinks>");
++    for (h, rid) in ws.hyperlinks.iter().zip(&rels.links) {
++        out.push_str(&format!("<hyperlink ref=\"{}\"", escape_xml(&h.cell_ref)));
++        if let Some(id) = rid {
++            out.push_str(&format!(" r:id=\"rId{id}\""));
++        }
++        if !h.location.trim().is_empty() {
++            out.push_str(&format!(" location=\"{}\"", escape_xml(&h.location)));
++        }
++        if !h.tooltip.is_empty() {
++            out.push_str(&format!(" tooltip=\"{}\"", escape_xml(&h.tooltip)));
++        }
++        if !h.display.is_empty() {
++            out.push_str(&format!(" display=\"{}\"", escape_xml(&h.display)));
++        }
++        out.push_str("/>");
++    }
++    out.push_str("</hyperlinks>");
++    out
++}
++
++pub(crate) fn legacy_drawing_xml(rels: &SheetRels) -> String {
++    match rels.vml {
++        Some(id) => format!("<legacyDrawing r:id=\"rId{id}\"/>"),
++        None => String::new(),
++    }
++}
++
++/// The relationships of a sheet. `drawing`, `comments` and `vml` are the numbers of the parts: drawing{n}.xml, comments{n}.xml and vmlDrawing{n}.vml.
++pub(crate) fn sheet_rels_xml(ws: &Worksheet, rels: &SheetRels, drawing_no: usize, table_nos: &[usize], comments_no: usize) -> String {
++    let mut out = format!("{XML_DECLARATION}\n<Relationships xmlns=\"{REL_NS}\">");
++    if let Some(id) = rels.drawing {
++        out.push_str(&format!("<Relationship Id=\"rId{id}\" Type=\"{OFFICE_REL}/drawing\" Target=\"../drawings/drawing{drawing_no}.xml\"/>"));
++    }
++    for (id, no) in rels.tables.iter().zip(table_nos) {
++        out.push_str(&format!("<Relationship Id=\"rId{id}\" Type=\"{OFFICE_REL}/table\" Target=\"../tables/table{no}.xml\"/>"));
++    }
++    for (h, rid) in ws.hyperlinks.iter().zip(&rels.links) {
++        if let Some(id) = rid {
++            out.push_str(&format!("<Relationship Id=\"rId{id}\" Type=\"{OFFICE_REL}/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>", escape_xml(&h.target)));
++        }
++    }
++    if let (Some(c), Some(v)) = (rels.comments, rels.vml) {
++        out.push_str(&format!("<Relationship Id=\"rId{c}\" Type=\"{OFFICE_REL}/comments\" Target=\"../comments{comments_no}.xml\"/>"));
++        out.push_str(&format!("<Relationship Id=\"rId{v}\" Type=\"{OFFICE_REL}/vmlDrawing\" Target=\"../drawings/vmlDrawing{comments_no}.vml\"/>"));
++    }
++    out.push_str("</Relationships>");
++    out
++}
++
++fn sorted_notes(ws: &Worksheet) -> Vec<(i32, i32, &ironcalc_base::types::Comment)> {
++    let mut v: Vec<_> = ws
++        .comments
++        .iter()
++        .filter_map(|c| parse_cell_range(&c.cell_ref).map(|p| (p.0, p.1, c)))
++        .collect();
++    v.sort_by_key(|x| (x.0, x.1));
++    v
++}
++
++/// The notes of a sheet (comments1.xml).
++pub(crate) fn comments_xml(ws: &Worksheet) -> String {
++    let notes = sorted_notes(ws);
++    let mut authors: Vec<String> = Vec::new();
++    for (_, _, c) in &notes {
++        if !authors.contains(&c.author_name) {
++            authors.push(c.author_name.clone());
++        }
++    }
++    let mut out = format!("{XML_DECLARATION}\n<comments xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><authors>");
++    for a in &authors {
++        out.push_str(&format!("<author>{}</author>", escape_xml(a)));
++    }
++    out.push_str("</authors><commentList>");
++    for (row, col, c) in &notes {
++        let id = authors.iter().position(|a| a == &c.author_name).unwrap_or(0);
++        out.push_str(&format!(
++            "<comment ref=\"{}\" authorId=\"{id}\"><text><r><rPr><sz val=\"9\"/><color indexed=\"81\"/><rFont val=\"Tahoma\"/><family val=\"2\"/></rPr><t xml:space=\"preserve\">{}</t></r></text></comment>",
++            format_cell_range(*row, *col, *row, *col),
++            escape_xml(&c.text)
++        ));
++    }
++    out.push_str("</commentList></comments>");
++    out
++}
++
++/// The legacy drawing that Excel needs to show the notes (vmlDrawing1.vml). `sheet_no` is the number of the part (1, 2, …).
++pub(crate) fn vml_xml(ws: &Worksheet, sheet_no: usize) -> String {
++    let mut out = format!(
++        "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\">\
++<o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"{sheet_no}\"/></o:shapelayout>\
++<v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>"
++    );
++    for (i, (row, col, _)) in sorted_notes(ws).iter().enumerate() {
++        let (r, c) = (row - 1, col - 1);
++        out.push_str(&format!(
++            "<v:shape id=\"_x0000_s{}\" type=\"#_x0000_t202\" style=\"position:absolute;margin-left:80pt;margin-top:5pt;width:144pt;height:72pt;z-index:{};visibility:hidden\" fillcolor=\"#ffffe1\" o:insetmode=\"auto\">\
++<v:fill color2=\"#ffffe1\"/><v:shadow on=\"t\" color=\"black\" obscured=\"t\"/><v:path o:connecttype=\"none\"/>\
++<v:textbox style=\"mso-direction-alt:auto\"><div style=\"text-align:left\"></div></v:textbox>\
++<x:ClientData ObjectType=\"Note\"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>{}, 15, {}, 2, {}, 15, {}, 16</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>{r}</x:Row><x:Column>{c}</x:Column></x:ClientData></v:shape>",
++            1024 * sheet_no + 1 + i,
++            i + 1,
++            c + 1,
++            r.saturating_sub(1),
++            c + 3,
++            r + 3
++        ));
++    }
++    out.push_str("</xml>");
++    out
++}
++
++/// A picture as a drawing anchor. `rid` is its relationship in the drawing's rels, `id` its number in the drawing.
++pub(crate) fn picture_anchor(p: &Picture, rid: usize, id: usize) -> String {
++    format!(
++        "<xdr:twoCellAnchor editAs=\"oneCell\"><xdr:from><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:from>\
++<xdr:to><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:to>\
++<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"{}\" descr=\"{}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr>\
++<xdr:blipFill><a:blip xmlns:r=\"{OFFICE_REL}\" r:embed=\"rId{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>\
++<xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>",
++        p.from_col, p.from_col_off, p.from_row, p.from_row_off, p.to_col, p.to_col_off, p.to_row, p.to_row_off,
++        escape_xml(&p.name),
++        escape_xml(&p.description)
++    )
++}
++
++/// The file extension of a picture's format.
++pub(crate) fn extension(p: &Picture) -> &'static str {
++    match p.format.as_str() {
++        "jpeg" => "jpeg",
++        "gif" => "gif",
++        _ => "png",
++    }
++}
 diff --git a/xlsx/src/export/styles_util.rs b/xlsx/src/export/styles_util.rs
 index 4948a70..cb26b16 100644
 --- a/xlsx/src/export/styles_util.rs
@@ -6395,7 +7357,7 @@ index 0000000..6610103
 +    out
 +}
 diff --git a/xlsx/src/export/worksheets.rs b/xlsx/src/export/worksheets.rs
-index e6f3e4d..bbca5c4 100644
+index e6f3e4d..621308a 100644
 --- a/xlsx/src/export/worksheets.rs
 +++ b/xlsx/src/export/worksheets.rs
 @@ -72,6 +72,7 @@ pub(crate) fn get_worksheet_xml(
@@ -6431,30 +7393,36 @@ index e6f3e4d..bbca5c4 100644
          let mut row_data_str: Vec<String> = vec![];
          for (column_index, cell) in row_data.iter().sorted_by_key(|x| x.0) {
              let column_name = number_to_column(*column_index).unwrap();
-@@ -508,6 +525,17 @@ pub(crate) fn get_worksheet_xml(
+@@ -508,6 +525,21 @@ pub(crate) fn get_worksheet_xml(
          }
      }
  
 +    let data_validations_section = data_validations_xml(&worksheet.data_validations);
-+    let drawing_section = if worksheet.charts.is_empty() { "" } else { "<drawing r:id=\"rId1\"/>" };
-+    // the tables come after the drawing in the sheet's relationships
-+    let first_table_id = if worksheet.charts.is_empty() { 1 } else { 2 };
++    let rels = super::objects::plan(worksheet, table_count);
++    let drawing_section = match rels.drawing {
++        Some(id) => format!("<drawing r:id=\"rId{id}\"/>"),
++        None => String::new(),
++    };
++    let hyperlinks_section = super::objects::hyperlinks_xml(worksheet, &rels);
++    let legacy_drawing_section = super::objects::legacy_drawing_xml(&rels);
 +    let table_parts = if table_count == 0 {
 +        String::new()
 +    } else {
-+        let parts: String = (0..table_count).map(|i| format!("<tablePart r:id=\"rId{}\"/>", first_table_id + i)).collect();
++        let parts: String = rels.tables.iter().map(|id| format!("<tablePart r:id=\"rId{id}\"/>")).collect();
 +        format!("<tableParts count=\"{table_count}\">{parts}</tableParts>")
 +    };
 +
      let merge_cells_section = if merged_cells_count > 0 {
          format!(
              "<mergeCells count=\"{}\">{}</mergeCells>",
-@@ -576,7 +604,82 @@ pub(crate) fn get_worksheet_xml(
+@@ -576,7 +608,84 @@ pub(crate) fn get_worksheet_xml(
    </sheetData>\
    {merge_cells_section}\
    {cf_sections}\
 +  {data_validations_section}\
++  {hyperlinks_section}\
 +  {drawing_section}\
++  {legacy_drawing_section}\
 +  {table_parts}\
    {cf_ext_lst}\
  </worksheet>"
@@ -6534,7 +7502,7 @@ index e6f3e4d..bbca5c4 100644
 +}
 diff --git a/xlsx/src/import/charts.rs b/xlsx/src/import/charts.rs
 new file mode 100644
-index 0000000..d226109
+index 0000000..ce97369
 --- /dev/null
 +++ b/xlsx/src/import/charts.rs
 @@ -0,0 +1,259 @@
@@ -6550,7 +7518,7 @@ index 0000000..d226109
 +const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 +
 +/// "xl/worksheets" + "../drawings/drawing1.xml" -> "xl/drawings/drawing1.xml"
-+fn resolve(dir: &str, target: &str) -> String {
++pub(crate) fn resolve(dir: &str, target: &str) -> String {
 +    if let Some(abs) = target.strip_prefix('/') {
 +        return abs.to_string();
 +    }
@@ -6567,7 +7535,7 @@ index 0000000..d226109
 +    parts.join("/")
 +}
 +
-+fn read_text<R: Read + std::io::Seek>(archive: &mut zip::read::ZipArchive<R>, path: &str) -> Option<String> {
++pub(crate) fn read_text<R: Read + std::io::Seek>(archive: &mut zip::read::ZipArchive<R>, path: &str) -> Option<String> {
 +    let mut file = archive.by_name(path).ok()?;
 +    let mut text = String::new();
 +    file.read_to_string(&mut text).ok()?;
@@ -6575,7 +7543,7 @@ index 0000000..d226109
 +}
 +
 +/// (id, type, target) of every relationship in a rels part.
-+fn read_rels<R: Read + std::io::Seek>(archive: &mut zip::read::ZipArchive<R>, path: &str) -> Vec<(String, String, String)> {
++pub(crate) fn read_rels<R: Read + std::io::Seek>(archive: &mut zip::read::ZipArchive<R>, path: &str) -> Vec<(String, String, String)> {
 +    let Some(text) = read_text(archive, path) else {
 +        return vec![];
 +    };
@@ -6588,7 +7556,7 @@ index 0000000..d226109
 +        .collect()
 +}
 +
-+fn rels_path(part: &str) -> String {
++pub(crate) fn rels_path(part: &str) -> String {
 +    match part.rsplit_once('/') {
 +        Some((dir, file)) => format!("{dir}/_rels/{file}.rels"),
 +        None => format!("_rels/{part}.rels"),
@@ -6643,11 +7611,11 @@ index 0000000..d226109
 +    out
 +}
 +
-+fn num(node: Option<Node>) -> i32 {
++pub(crate) fn num(node: Option<Node>) -> i32 {
 +    node.and_then(|n| n.text()).and_then(|t| t.trim().parse::<i64>().ok()).map(|v| v.clamp(0, i32::MAX as i64) as i32).unwrap_or(0)
 +}
 +
-+fn child<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
++pub(crate) fn child<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
 +    node.children().find(|n| n.has_tag_name(name))
 +}
 +
@@ -6798,15 +7766,16 @@ index 0000000..d226109
 +    })
 +}
 diff --git a/xlsx/src/import/mod.rs b/xlsx/src/import/mod.rs
-index c8efa3e..47aa243 100644
+index c8efa3e..3346096 100644
 --- a/xlsx/src/import/mod.rs
 +++ b/xlsx/src/import/mod.rs
-@@ -1,3 +1,4 @@
+@@ -1,3 +1,5 @@
 +mod charts;
++mod objects;
  mod conditional_formatting;
  mod metadata;
  pub(crate) mod shared_strings;
-@@ -115,6 +116,8 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
+@@ -115,6 +117,8 @@ fn load_xlsx_from_reader<R: Read + std::io::Seek>(
          &theme,
          &mut styles.dxfs,
      )?;
@@ -6815,7 +7784,7 @@ index c8efa3e..47aa243 100644
      // reparse formulas in defined names, since they may refer to sheets and tables that have been loaded
      let worksheet_names = worksheets
          .iter()
-@@ -208,3 +211,22 @@ pub fn load_from_icalc<'a>(file_name: &str, language_id: &'a str) -> Result<Mode
+@@ -208,3 +212,22 @@ pub fn load_from_icalc<'a>(file_name: &str, language_id: &'a str) -> Result<Mode
          .map_err(|e| XlsxError::IO(format!("Failed to decode file: {e}")))?;
      Model::from_workbook(workbook, language_id).map_err(XlsxError::Workbook)
  }
@@ -6837,6 +7806,155 @@ index c8efa3e..47aa243 100644
 +            sheet.pivots.push(pivot);
 +        }
 +    }
++}
+diff --git a/xlsx/src/import/objects.rs b/xlsx/src/import/objects.rs
+new file mode 100644
+index 0000000..6f31a19
+--- /dev/null
++++ b/xlsx/src/import/objects.rs
+@@ -0,0 +1,143 @@
++//! Links and pictures of a worksheet: the `<hyperlinks>` of the sheet, and the drawing part with its images.
++
++use std::io::Read;
++
++use ironcalc_base::types::{Hyperlink, Picture};
++
++use super::charts::{child, num, read_rels, read_text, rels_path, resolve};
++
++const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
++/// The size the engine counts a default column and row as (pixels), to place a picture that a file gives by its size.
++const DEFAULT_COL_PX: i64 = 90;
++const DEFAULT_ROW_PX: i64 = 25;
++const EMU_PER_PX: i64 = 9525;
++
++/// The links on the sheet whose part is `sheet_path` (like "xl/worksheets/sheet1.xml").
++pub(crate) fn load_hyperlinks<R: Read + std::io::Seek>(archive: &mut zip::read::ZipArchive<R>, sheet_path: &str) -> Vec<Hyperlink> {
++    let Some(text) = read_text(archive, sheet_path) else {
++        return vec![];
++    };
++    let Ok(doc) = roxmltree::Document::parse(&text) else {
++        return vec![];
++    };
++    let rels = read_rels(archive, &rels_path(sheet_path));
++    let mut out = Vec::new();
++    for list in doc.root_element().children().filter(|n| n.has_tag_name("hyperlinks")) {
++        for h in list.children().filter(|n| n.has_tag_name("hyperlink")) {
++            let Some(cell_ref) = h.attribute("ref") else {
++                continue;
++            };
++            let target = h
++                .attribute((REL_NS, "id"))
++                .and_then(|id| rels.iter().find(|(rid, _, _)| rid == id))
++                .map(|(_, _, t)| t.clone())
++                .unwrap_or_default();
++            out.push(Hyperlink {
++                cell_ref: cell_ref.to_string(),
++                target,
++                location: h.attribute("location").unwrap_or_default().to_string(),
++                display: h.attribute("display").unwrap_or_default().to_string(),
++                tooltip: h.attribute("tooltip").unwrap_or_default().to_string(),
++            });
++        }
++    }
++    out.retain(|h| !(h.target.is_empty() && h.location.is_empty()));
++    out
++}
++
++fn format_of(path: &str) -> Option<&'static str> {
++    let ext = path.rsplit('.').next()?.to_ascii_lowercase();
++    match ext.as_str() {
++        "png" => Some("png"),
++        "jpg" | "jpeg" => Some("jpeg"),
++        "gif" => Some("gif"),
++        _ => None,
++    }
++}
++
++/// The pictures on the sheet whose part is `sheet_path`. Pictures in other formats (like WebP, BMP or vector images) are skipped.
++pub(crate) fn load_pictures<R: Read + std::io::Seek>(archive: &mut zip::read::ZipArchive<R>, sheet_path: &str) -> Vec<Picture> {
++    let sheet_dir = sheet_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
++    let mut out = Vec::new();
++    for (_, kind, target) in read_rels(archive, &rels_path(sheet_path)) {
++        if !kind.ends_with("/drawing") {
++            continue;
++        }
++        let drawing_path = resolve(sheet_dir, &target);
++        let drawing_dir = drawing_path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
++        let rels = read_rels(archive, &rels_path(&drawing_path));
++        let Some(text) = read_text(archive, &drawing_path) else {
++            continue;
++        };
++        let Ok(doc) = roxmltree::Document::parse(&text) else {
++            continue;
++        };
++        for anchor in doc.root_element().children().filter(|n| n.is_element()) {
++            let kind = anchor.tag_name().name();
++            if kind != "twoCellAnchor" && kind != "oneCellAnchor" {
++                continue;
++            }
++            let Some(pic) = child(anchor, "pic") else {
++                continue;
++            };
++            let Some(blip) = pic.descendants().find(|n| n.has_tag_name("blip")) else {
++                continue;
++            };
++            let Some(id) = blip.attribute((REL_NS, "embed")) else {
++                continue;
++            };
++            let Some((_, _, target)) = rels.iter().find(|(rid, _, _)| rid == id) else {
++                continue;
++            };
++            let path = resolve(&drawing_dir, target);
++            let Some(format) = format_of(&path) else {
++                continue;
++            };
++            let mut data = Vec::new();
++            match archive.by_name(&path) {
++                Ok(mut f) => {
++                    if f.read_to_end(&mut data).is_err() {
++                        continue;
++                    }
++                }
++                Err(_) => continue,
++            }
++            let Some(from) = child(anchor, "from") else {
++                continue;
++            };
++            let from_col = num(child(from, "col"));
++            let from_row = num(child(from, "row"));
++            let from_col_off = num(child(from, "colOff"));
++            let from_row_off = num(child(from, "rowOff"));
++            let (to_col, to_row, to_col_off, to_row_off) = if let Some(to) = child(anchor, "to") {
++                (num(child(to, "col")), num(child(to, "row")), num(child(to, "colOff")), num(child(to, "rowOff")))
++            } else if let Some(ext) = child(anchor, "ext") {
++                let cx = ext.attribute("cx").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0).max(0);
++                let cy = ext.attribute("cy").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0).max(0);
++                let w = DEFAULT_COL_PX * EMU_PER_PX;
++                let h = DEFAULT_ROW_PX * EMU_PER_PX;
++                let x = from_col_off as i64 + cx;
++                let y = from_row_off as i64 + cy;
++                (from_col + (x / w) as i32, from_row + (y / h) as i32, (x % w) as i32, (y % h) as i32)
++            } else {
++                continue;
++            };
++            let props = pic.descendants().find(|n| n.has_tag_name("cNvPr"));
++            out.push(Picture {
++                name: props.and_then(|n| n.attribute("name")).unwrap_or("Picture").to_string(),
++                description: props.and_then(|n| n.attribute("descr")).unwrap_or_default().to_string(),
++                format: format.to_string(),
++                data,
++                from_col,
++                from_row,
++                from_col_off,
++                from_row_off,
++                to_col: to_col.max(from_col),
++                to_row: to_row.max(from_row),
++                to_col_off,
++                to_row_off,
++            });
++        }
++    }
++    out
 +}
 diff --git a/xlsx/src/import/styles.rs b/xlsx/src/import/styles.rs
 index 95e0f7f..e106e25 100644
@@ -6924,7 +8042,7 @@ index 2818192..755bcde 100644
      })
  }
 diff --git a/xlsx/src/import/worksheets.rs b/xlsx/src/import/worksheets.rs
-index f6732d8..fa0aa7d 100644
+index f6732d8..3c15308 100644
 --- a/xlsx/src/import/worksheets.rs
 +++ b/xlsx/src/import/worksheets.rs
 @@ -13,8 +13,9 @@ use ironcalc_base::{
@@ -7017,7 +8135,50 @@ index f6732d8..fa0aa7d 100644
  fn load_sheet_color(ws: Node, theme: &Theme) -> Result<Color, XlsxError> {
      // <sheetPr>
      //     <tabColor theme="5" tint="-0.249977111117893"/>
-@@ -1161,6 +1233,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
+@@ -218,21 +290,36 @@ fn load_comments<R: Read + std::io::Seek>(
+         .root()
+         .first_child()
+         .ok_or_else(|| XlsxError::Xml("Corrupt XML structure".to_string()))?;
++    let authors: Vec<String> = ws
++        .children()
++        .filter(|n| n.has_tag_name("authors"))
++        .flat_map(|a| a.children().filter(|n| n.has_tag_name("author")).map(|n| n.text().unwrap_or("").to_string()).collect::<Vec<_>>())
++        .collect();
+     let comment_list = ws
+         .children()
+         .filter(|n| n.has_tag_name("commentList"))
+         .collect::<Vec<Node>>();
+     if comment_list.len() == 1 {
+-        for comment in comment_list[0].children() {
+-            let text = comment
++        for comment in comment_list[0].children().filter(|n| n.has_tag_name("comment")) {
++            let mut text = comment
+                 .descendants()
+-                .filter(|n| n.has_tag_name("t"))
+-                .map(|n| n.text().unwrap().to_string())
++                .filter(|n| n.has_tag_name("t") && !n.ancestors().any(|a| a.has_tag_name("rPh")))
++                .map(|n| n.text().unwrap_or("").to_string())
+                 .collect::<Vec<String>>()
+                 .join("");
+             let cell_ref = get_attribute(&comment, "ref")?.to_string();
+-            // TODO: Read author_name from the list of authors
+-            let author_name = "".to_string();
++            let author_name = comment
++                .attribute("authorId")
++                .and_then(|i| i.parse::<usize>().ok())
++                .and_then(|i| authors.get(i))
++                .cloned()
++                .unwrap_or_default();
++            // Excel puts the author's name, in bold, as the first line of the note
++            if !author_name.is_empty() {
++                if let Some(rest) = text.strip_prefix(&format!("{author_name}:\n")) {
++                    text = rest.to_string();
++                }
++            }
+             comments.push(Comment {
+                 text,
+                 author_name,
+@@ -1161,6 +1248,7 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
      let merge_cells = load_merge_cells(ws)?;
  
      let conditional_formatting = load_conditional_formatting(ws, theme, dxfs)?;
@@ -7025,22 +8186,26 @@ index f6732d8..fa0aa7d 100644
      // pageSetup
      // <pageSetup orientation="portrait" r:id="rId1"/>
  
-@@ -1194,6 +1267,9 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
+@@ -1194,6 +1282,11 @@ pub(super) fn load_sheet<R: Read + std::io::Seek>(
              show_grid_lines: sheet_view.show_grid_lines,
              views,
              conditional_formatting,
 +            data_validations,
 +            charts: Vec::new(),
 +            pivots: Vec::new(),
++            hyperlinks: Vec::new(),
++            pictures: Vec::new(),
          },
          sheet_view.is_selected,
      ))
-@@ -1269,6 +1345,8 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
+@@ -1269,6 +1362,10 @@ pub(super) fn load_sheets<R: Read + std::io::Seek>(
              if is_selected {
                  selected_sheet = sheet_index;
              }
 +            let mut s = s;
 +            s.charts = super::charts::load_charts(archive, &path);
++            s.hyperlinks = super::objects::load_hyperlinks(archive, &path);
++            s.pictures = super::objects::load_pictures(archive, &path);
              sheets.push(s);
              sheet_index += 1;
          }
@@ -7256,6 +8421,215 @@ index 0000000..82babe6
 +    let radar = EXCEL_STYLE_CHART.replace("barChart", "radarChart");
 +    let bytes = replace_part(&bytes_of(&model_with(vec![chart(ChartKind::Column)])), "xl/charts/chart1.xml", &radar);
 +    assert!(read_back(&bytes).is_empty());
++}
+diff --git a/xlsx/tests/test_objects.rs b/xlsx/tests/test_objects.rs
+new file mode 100644
+index 0000000..2680923
+--- /dev/null
++++ b/xlsx/tests/test_objects.rs
+@@ -0,0 +1,203 @@
++#![allow(clippy::unwrap_used)]
++#![allow(clippy::panic)]
++
++use std::io::{Cursor, Read};
++
++use ironcalc::{export::save_xlsx_to_writer, import::load_from_xlsx_bytes};
++use ironcalc_base::{
++    types::{Chart, ChartGrouping, ChartKind, ChartLegend, ChartSeries, Hyperlink, Picture},
++    Model, UserModel,
++};
++
++// a 1x1 PNG
++const PNG: &[u8] = &[
++    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84,
++    120, 156, 99, 248, 255, 255, 63, 0, 5, 254, 2, 254, 167, 53, 129, 132, 0, 0, 0, 0, 73, 69, 78, 68,
++];
++
++fn link(target: &str, location: &str) -> Hyperlink {
++    Hyperlink {
++        cell_ref: String::new(),
++        target: target.to_string(),
++        location: location.to_string(),
++        display: "Click & go".to_string(),
++        tooltip: "A \"tip\"".to_string(),
++    }
++}
++
++fn picture(format: &str) -> Picture {
++    Picture {
++        name: "Logo <1>".to_string(),
++        description: "The \"logo\"".to_string(),
++        format: format.to_string(),
++        data: PNG.to_vec(),
++        from_col: 1,
++        from_row: 2,
++        from_col_off: 100,
++        from_row_off: 200,
++        to_col: 4,
++        to_row: 8,
++        to_col_off: 300,
++        to_row_off: 400,
++    }
++}
++
++fn chart() -> Chart {
++    Chart {
++        kind: ChartKind::Column,
++        grouping: ChartGrouping::Standard,
++        title: "T".to_string(),
++        x_title: String::new(),
++        y_title: String::new(),
++        legend: ChartLegend::Right,
++        data_labels: false,
++        series: vec![ChartSeries {
++            name: String::new(),
++            name_ref: "Sheet1!$B$1".to_string(),
++            categories: "Sheet1!$A$2:$A$4".to_string(),
++            values: "Sheet1!$B$2:$B$4".to_string(),
++            color: String::new(),
++        }],
++        from_col: 6,
++        from_row: 1,
++        from_col_off: 0,
++        from_row_off: 0,
++        to_col: 12,
++        to_row: 16,
++        to_col_off: 0,
++        to_row_off: 0,
++    }
++}
++
++fn bytes_of(m: &UserModel) -> Vec<u8> {
++    save_xlsx_to_writer(m.get_model(), Cursor::new(Vec::new())).unwrap().into_inner()
++}
++
++fn open(bytes: &[u8]) -> UserModel<'static> {
++    let wb = load_from_xlsx_bytes(bytes, "x", "en", "UTC").unwrap();
++    UserModel::from_model(Model::from_workbook(wb, "en").unwrap())
++}
++
++fn part(bytes: &[u8], name: &str) -> String {
++    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
++    let mut text = String::new();
++    zip.by_name(name).unwrap().read_to_string(&mut text).unwrap();
++    text
++}
++
++fn names(bytes: &[u8]) -> Vec<String> {
++    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
++    (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect()
++}
++
++fn full_model() -> UserModel<'static> {
++    let mut m = UserModel::from_model(Model::new_empty("book", "en", "UTC", "en").unwrap());
++    for (i, (a, b)) in [("Q1", 10), ("Q2", 12), ("Q3", 9)].iter().enumerate() {
++        m.set_user_input(0, i as i32 + 2, 1, a).unwrap();
++        m.set_user_input(0, i as i32 + 2, 2, &b.to_string()).unwrap();
++    }
++    m.set_user_input(0, 1, 2, "Sales").unwrap();
++    m.set_user_input(0, 1, 1, "Site").unwrap();
++    m.set_comment(0, "B2", "Check this & <that>\nsecond line", "Ann").unwrap();
++    m.set_comment(0, "A3", "Another", "Bob").unwrap();
++    m.set_hyperlink(0, "A2", Some(link("https://example.com/a?x=1&y=2", ""))).unwrap();
++    m.set_hyperlink(0, "A3:A4", Some(link("", "Sheet2!B2"))).unwrap();
++    m.set_hyperlink(0, "C1", Some(link("mailto:a@b.example", ""))).unwrap();
++    m.add_picture(0, picture("png")).unwrap();
++    m.add_picture(0, picture("png")).unwrap();
++    m.set_charts(0, vec![chart()]).unwrap();
++    // a table on the same sheet, to see that the numbering of the relationships holds
++    m.create_table(0, "A1:B4", "Table1", "TableStyleMedium2", true).unwrap();
++    m
++}
++
++#[test]
++fn notes_links_pictures_charts_and_tables_share_a_sheet_and_come_back() {
++    let m = full_model();
++    let bytes = bytes_of(&m);
++    let back = open(&bytes);
++    let mut notes = back.comments(0).unwrap();
++    notes.sort_by(|a, b| a.cell_ref.cmp(&b.cell_ref));
++    assert_eq!(notes.len(), 2);
++    assert_eq!((notes[0].cell_ref.as_str(), notes[0].text.as_str(), notes[0].author_name.as_str()), ("A3", "Another", "Bob"));
++    assert_eq!((notes[1].cell_ref.as_str(), notes[1].text.as_str(), notes[1].author_name.as_str()), ("B2", "Check this & <that>\nsecond line", "Ann"));
++    let links = back.hyperlinks(0).unwrap();
++    assert_eq!(links.len(), 3);
++    let a2 = links.iter().find(|l| l.cell_ref == "A2").unwrap();
++    assert_eq!(a2.target, "https://example.com/a?x=1&y=2");
++    assert_eq!(a2.display, "Click & go");
++    assert_eq!(a2.tooltip, "A \"tip\"");
++    let a3 = links.iter().find(|l| l.cell_ref == "A3:A4").unwrap();
++    assert_eq!((a3.target.as_str(), a3.location.as_str()), ("", "Sheet2!B2"));
++    assert_eq!(links.iter().find(|l| l.cell_ref == "C1").unwrap().target, "mailto:a@b.example");
++    let pics = back.pictures(0).unwrap();
++    assert_eq!(pics.len(), 2);
++    assert_eq!(pics[0], picture("png"));
++    assert_eq!(back.charts(0).unwrap().len(), 1);
++    assert_eq!(back.tables(0).unwrap().len(), 1);
++}
++
++#[test]
++fn the_parts_are_well_formed_and_in_the_order_a_sheet_needs() {
++    let bytes = bytes_of(&full_model());
++    let all = names(&bytes);
++    for expected in [
++        "xl/comments1.xml",
++        "xl/drawings/vmlDrawing1.vml",
++        "xl/drawings/drawing1.xml",
++        "xl/drawings/_rels/drawing1.xml.rels",
++        "xl/media/image1.png",
++        "xl/media/image2.png",
++        "xl/worksheets/_rels/sheet1.xml.rels",
++        "xl/tables/table1.xml",
++    ] {
++        assert!(all.iter().any(|n| n == expected), "missing {expected}: {all:?}");
++    }
++    for xml in ["xl/comments1.xml", "xl/drawings/vmlDrawing1.vml", "xl/drawings/drawing1.xml", "xl/drawings/_rels/drawing1.xml.rels", "xl/worksheets/_rels/sheet1.xml.rels", "xl/worksheets/sheet1.xml", "[Content_Types].xml"] {
++        roxmltree::Document::parse(&part(&bytes, xml)).unwrap_or_else(|e| panic!("{xml} is not well formed: {e}"));
++    }
++    let sheet = part(&bytes, "xl/worksheets/sheet1.xml");
++    let pos = |t: &str| sheet.find(t).unwrap_or_else(|| panic!("no {t}"));
++    assert!(pos("<hyperlinks>") < pos("<drawing "));
++    assert!(pos("<drawing ") < pos("<legacyDrawing "));
++    assert!(pos("<legacyDrawing ") < pos("<tableParts"));
++    // every relationship the sheet uses is in its rels part, once
++    let rels = part(&bytes, "xl/worksheets/_rels/sheet1.xml.rels");
++    let doc = roxmltree::Document::parse(&rels).unwrap();
++    let mut ids: Vec<String> = doc.descendants().filter(|n| n.has_tag_name("Relationship")).map(|n| n.attribute("Id").unwrap().to_string()).collect();
++    ids.sort();
++    let before = ids.len();
++    ids.dedup();
++    assert_eq!(before, ids.len(), "duplicate relationship ids: {rels}");
++    for used in ["<drawing r:id=\"", "<legacyDrawing r:id=\"", "<tablePart r:id=\"", "<hyperlink ref=\"A2\" r:id=\""] {
++        let at = sheet.find(used).unwrap_or_else(|| panic!("no {used}")) + used.len();
++        let id = &sheet[at..at + sheet[at..].find('"').unwrap()];
++        assert!(ids.iter().any(|i| i == id), "{used}{id} is not in {rels}");
++    }
++    let types = part(&bytes, "[Content_Types].xml");
++    assert!(types.contains("Extension=\"png\"") && types.contains("Extension=\"vml\"") && types.contains("/xl/comments1.xml"));
++    let vml = part(&bytes, "xl/drawings/vmlDrawing1.vml");
++    assert_eq!(vml.matches("<x:ClientData ObjectType=\"Note\">").count(), 2);
++}
++
++#[test]
++fn two_sheets_with_notes_and_pictures_each() {
++    let mut m = full_model();
++    m.new_sheet().unwrap();
++    m.set_comment(1, "C3", "On sheet two", "Cy").unwrap();
++    m.add_picture(1, picture("png")).unwrap();
++    let bytes = bytes_of(&m);
++    assert!(names(&bytes).iter().any(|n| n == "xl/comments2.xml"));
++    assert!(names(&bytes).iter().any(|n| n == "xl/media/image3.png"));
++    let back = open(&bytes);
++    assert_eq!(back.comments(1).unwrap()[0].text, "On sheet two");
++    assert_eq!(back.pictures(1).unwrap().len(), 1);
++    assert_eq!(back.comments(0).unwrap().len(), 2);
++}
++
++#[test]
++fn a_file_without_any_of_them_gets_no_extra_parts() {
++    let m = UserModel::from_model(Model::new_empty("book", "en", "UTC", "en").unwrap());
++    let all = names(&bytes_of(&m));
++    assert!(!all.iter().any(|n| n.contains("comments") || n.contains("media") || n.contains("vml") || n.contains("drawing")), "{all:?}");
 +}
 diff --git a/xlsx/tests/test_tables.rs b/xlsx/tests/test_tables.rs
 new file mode 100644
