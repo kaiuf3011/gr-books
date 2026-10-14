@@ -1,0 +1,64 @@
+# GR Sheet
+
+A spreadsheet that runs entirely in your browser and installs like an app. No server, no account, no analytics, no network calls after the page loads: files never leave your computer. The calculation engine is [IronCalc](https://github.com/ironcalc/IronCalc) (MIT/Apache-2.0) compiled to WebAssembly, running in a Web Worker.
+
+## Use it on a Mac like Excel
+
+1. Open the site in **Chrome or Edge** (they can install web apps; Safari 17+ can add it to the Dock with Share ▸ Add to Dock, but cannot open files from Finder).
+2. Click **Install app** in the toolbar (or the install icon in the address bar). GR Sheet appears in your Applications folder (`~/Applications/Chrome Apps`) and the Dock, and opens in its own window, offline.
+3. **Make it the default for spreadsheets:** in Finder select an `.xlsx` file ▸ ⌘I (Get Info) ▸ *Open with* ▸ choose **GR Sheet** ▸ **Change All…**. Do the same for `.csv`. The app declares itself as a handler for `.xlsx`, `.xlsm`, `.csv` and `.tsv` (the manifest's `file_handlers`), which is what makes it appear in that list. A web app cannot set itself as the default; macOS makes that your choice.
+4. Double-clicking a spreadsheet now opens it in GR Sheet. Right-click the Dock icon for **New workbook** and **Open a file**.
+
+## Keyboard shortcuts (⌘ on a Mac, Ctrl elsewhere; press ⌘/ in the app for the list)
+
+| | |
+|---|---|
+| New, Open, Save, Save as | ⌘N, ⌘O, ⌘S, ⇧⌘S |
+| Undo, Redo | ⌘Z, ⇧⌘Z or ⌘Y |
+| Cut, Copy, Paste | ⌘X, ⌘C, ⌘V |
+| Select all, Fill down, Fill right | ⌘A, ⌘D, ⌘R |
+| Bold, Italic, Underline, Strikethrough | ⌘B, ⌘I, ⌘U, ⌘5 |
+| Align left, centre | ⌘L, ⌘E |
+| Number formats | ⌃⇧1 number, ⌃⇧2 time, ⌃⇧3 date, ⌃⇧4 currency, ⌃⇧5 percent, ⌃⇧6 scientific, ⌃⇧~ general |
+| Find, Find and replace, Find next | ⌘F, ⌃H or ⇧⌘H, ⌘G |
+| Today's date, Time now, AutoSum | ⌘;, ⇧⌘;, ⌥= |
+| Insert, delete rows (columns if whole columns are selected) | ⌃⇧=, ⌃- |
+| Move, extend, jump to the edge of the data | arrows, ⇧ + arrows, ⌘ + arrows (add ⇧ to select) |
+| First cell, last cell, row start | ⌘Home, ⌘End, Home |
+| Edit the cell, confirm, cancel | F2, Enter / Tab, Esc |
+| Select the row, the column | ⇧Space, ⌃Space |
+
+## What it does
+
+- **Files:** open and save `.xlsx` (with the File System Access API in Chrome/Edge: Save writes back to the same file; elsewhere it downloads a new file), read `.csv`/`.tsv` (separator and encoding are guessed) and save a sheet as `.csv`. Drag a file onto the page to open it.
+- **Calculation:** about 500 Excel functions, recalculated as you type, in a worker so the page never freezes. 100,000 rows sort in well under a second.
+- **Editing:** type over a cell, F2 to edit, formula bar, name box (type `B2:D9` to select), undo and redo, cut/copy/paste (also to and from other programs, as text; inside the app formulas shift as in Excel and formatting comes along), fill down and right, insert and delete rows and columns, drag a column border (double-click to fit), several sheets (add, rename, duplicate, delete from the tabs).
+- **Formatting:** bold, italic, underline, strikethrough, fill and text colour, alignment, number formats (with more/fewer decimals), borders, clear formats. Formatting, borders and column widths from files are drawn.
+- **Data:** sort A→Z / Z→A (headings are detected), find and replace (match case, entire cell, whole workbook), a status line with the count, sum, average, minimum and maximum of the selection.
+- **Safe:** an unsaved-changes warning on close, and a backup of the open workbook in the browser (restored after a crash or a closed tab).
+- **Works offline** after the first visit (a service worker keeps the whole app on the device).
+
+What the engine keeps in a file that this screen does not yet show: charts, Excel tables, pivot tables, data validation, conditional formatting, merged cells, hidden rows, frozen panes and comments are kept when you open and save a file, but the grid does not draw or edit them yet (the engine supports them; see "Not built yet").
+
+## Not built yet
+
+Drawing and editing of charts, tables, pivot tables, conditional formatting, data validation, merged cells, frozen panes, hidden rows and columns, row heights (every row is drawn 22 pixels tall), pictures, notes, hyperlinks, printing. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
+
+## Checked, and not checked
+
+Checked by automated tests (`npm run check`): CSV reading and writing; cell names; the engine (formulas, errors, lookups, `.xlsx` write and read back with values, formulas and formatting, tables, undo, 100,000-row sort); and, in a real Chromium, typing, formulas, formatting, undo and redo, copy and paste with shifted formulas, fill down, the shortcuts, save, reopen, sort, find, the manifest with its file handlers and shortcuts, icons, the offline copy, and that no request ever leaves the page's own address.
+
+**Not checked:** no file written here has been opened in real Microsoft Excel; installing the app, the Finder "Open with" step and double-clicking files were not tried on a real Mac (headless browsers cannot install apps); Safari and Firefox were not tried; the system clipboard paste is checked only with the browser's paste event and the app's own copy.
+
+## Develop
+
+```
+npm install          # once
+npm run dev          # http://localhost:5173
+npm run check        # type check, build, unit tests and browser tests
+npx playwright install chromium   # once, for the browser tests (outside this folder)
+```
+
+Deploy: build with `npm run build` and serve the `dist` folder from any static host (for Vercel: root directory this folder, build command `npm run build`, output `dist`). Nothing runs on a server.
+
+`src/engine-wasm/` is IronCalc 0.8.3 built to WebAssembly with extra functions for `.xlsx` reading and writing, undo, charts, tables and pivot tables. The Rust source of those changes lives in `../wasm-build/ironcalc` (not part of this folder).

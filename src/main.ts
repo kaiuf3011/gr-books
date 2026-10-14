@@ -1,0 +1,1079 @@
+import "./style.css";
+import { ask, askText, info, showMenu } from "./dialog";
+import { Engine, type Look, type SheetInfo } from "./engine";
+import { Grid } from "./grid";
+import { setupPwa } from "./pwa";
+import { type Cell, type Range, MAX_COLS, MAX_ROWS, cellName, clamp, parseCell, parseRange, rangeName } from "./refs";
+import { FORMAT_KEYS, isMac, mod, shortcutList } from "./shortcuts";
+import { clearBackup, loadBackup, saveBackup } from "./storage";
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+
+type Handle = FileSystemFileHandle;
+interface Doc {
+  name: string;
+  /** The .xlsx file that Save writes back to (when the browser allows it). */
+  handle: Handle | null;
+  dirty: boolean;
+}
+
+const engine = new Engine();
+let grid: Grid;
+let sheets: SheetInfo[] = [{ name: "Sheet1", hidden: false }];
+let active = 0;
+let doc: Doc = { name: "Book1", handle: null, dirty: false };
+let busy = false;
+let clipText: string | null = null;
+let clipCut: Range | null = null;
+let pasteSeen = false;
+
+const MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+function say(text: string, warn = false): void {
+  const s = $("status");
+  s.textContent = text;
+  s.classList.toggle("warn", warn);
+}
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// ----- the document -----
+
+function refreshTitle(): void {
+  const d = $("docname");
+  d.textContent = doc.handle || doc.name.endsWith(".xlsx") ? doc.name : doc.name;
+  d.classList.toggle("dirty", doc.dirty);
+  document.title = `${doc.dirty ? "• " : ""}${doc.name} – GR Sheet`;
+}
+
+let backupTimer: number | undefined;
+function setDirty(dirty: boolean): void {
+  doc.dirty = dirty;
+  refreshTitle();
+  window.clearTimeout(backupTimer);
+  if (dirty) backupTimer = window.setTimeout(() => void backup(), 1500);
+  else clearBackup().catch(() => {});
+  void history();
+}
+
+async function backup(): Promise<void> {
+  try {
+    await saveBackup({ name: doc.name, savedAt: Date.now(), bytes: await engine.snapshot() });
+  } catch (e) {
+    say(`The browser backup failed (${message(e)}). Save the file to be safe.`, true);
+  }
+}
+
+async function history(): Promise<void> {
+  try {
+    const h = await engine.history();
+    $<HTMLButtonElement>("e-undo").disabled = !h.undo || busy;
+    $<HTMLButtonElement>("e-redo").disabled = !h.redo || busy;
+  } catch {
+    /* no workbook yet */
+  }
+}
+
+function renderTabs(): void {
+  const nav = $("tabs");
+  nav.replaceChildren();
+  sheets.forEach((s, i) => {
+    if (s.hidden) return;
+    const b = document.createElement("button");
+    b.textContent = s.name;
+    b.setAttribute("aria-current", String(i === active));
+    b.addEventListener("click", () => void showSheet(i));
+    b.addEventListener("dblclick", () => void renameSheet(i));
+    b.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, [
+        { label: "Rename…", run: () => void renameSheet(i) },
+        { label: "Duplicate", run: () => void sheetOp(() => engine.duplicateSheet(i)) },
+        { label: "Delete", run: () => void deleteSheet(i), disabled: sheets.filter((x) => !x.hidden).length < 2 },
+      ]);
+    });
+    nav.append(b);
+  });
+  const add = document.createElement("button");
+  add.textContent = "+";
+  add.title = "Add a sheet";
+  add.setAttribute("aria-label", "Add a sheet");
+  add.addEventListener("click", () => void sheetOp(async () => {
+    const s = await engine.addSheet();
+    active = s.length - 1;
+    return s;
+  }));
+  nav.append(add);
+}
+
+async function sheetOp(f: () => Promise<SheetInfo[]>): Promise<void> {
+  try {
+    if (grid.isEditing) grid.commit();
+    sheets = await f();
+    if (active >= sheets.length) active = sheets.length - 1;
+    renderTabs();
+    await showSheet(active);
+    setDirty(true);
+  } catch (e) {
+    say(message(e), true);
+  }
+}
+
+async function renameSheet(i: number): Promise<void> {
+  const name = await askText("Rename sheet", [], sheets[i].name, "Rename");
+  if (name && name !== sheets[i].name) await sheetOp(() => engine.renameSheet(i, name.trim()));
+}
+
+async function deleteSheet(i: number): Promise<void> {
+  const r = await ask(`Delete “${sheets[i].name}”?`, ["The sheet and everything on it will be removed. Undo brings it back."], [
+    { label: "Cancel", value: "no" },
+    { label: "Delete sheet", value: "yes", primary: true },
+  ]);
+  if (r === "yes") await sheetOp(() => engine.deleteSheet(i));
+}
+
+async function showSheet(i: number): Promise<void> {
+  if (grid.isEditing) grid.commit();
+  active = i;
+  renderTabs();
+  await grid.setSheet(i);
+}
+
+/** A new workbook has been loaded into the engine: show it. */
+async function show(opened: { sheets: SheetInfo[]; note: string }, d: Doc): Promise<void> {
+  sheets = opened.sheets;
+  doc = d;
+  active = Math.max(0, sheets.findIndex((s) => !s.hidden));
+  renderTabs();
+  await grid.setSheet(active);
+  setDirty(d.dirty);
+  if (!d.dirty) refreshTitle();
+  if (opened.note) say(`Opened ${d.name}. ${opened.note}`);
+  else say(`Opened ${d.name}.`);
+  grid.focus();
+}
+
+// ----- files -----
+
+function setBusy(on: boolean): void {
+  busy = on;
+  grid.locked = on;
+  for (const id of ["b-new", "b-open", "b-save", "b-saveas", "b-csv"]) $<HTMLButtonElement>(id).disabled = on;
+  void history();
+}
+
+async function discardOk(what: string): Promise<boolean> {
+  if (!doc.dirty) return true;
+  const r = await ask("Unsaved changes", [`“${doc.name}” has changes that are not saved. ${what} will replace it.`], [
+    { label: "Keep working", value: "no" },
+    { label: "Discard changes", value: "yes", primary: true },
+  ]);
+  return r === "yes";
+}
+
+async function newBook(): Promise<void> {
+  if (busy || !(await discardOk("A new workbook"))) return;
+  setBusy(true);
+  try {
+    await show(await engine.newBook(), { name: "Book1", handle: null, dirty: false });
+    say("New workbook.");
+  } catch (e) {
+    say(message(e), true);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function openBytes(name: string, bytes: Uint8Array, handle: Handle | null): Promise<void> {
+  if (!(await discardOk("The file you are opening"))) return;
+  setBusy(true);
+  say(`Opening ${name}…`);
+  try {
+    const opened = await engine.open(name, bytes);
+    const isXlsx = /\.(xlsx|xlsm)$/i.test(name);
+    await show(opened, { name: name.replace(/\.(xlsm)$/i, ".xlsx"), handle: isXlsx ? handle : null, dirty: !isXlsx });
+    if (!isXlsx) say(`Opened ${name}. ${opened.note} Save writes an .xlsx file.`);
+  } catch (e) {
+    say(`Could not open ${name}: ${message(e)}`, true);
+    showNotice("The file could not be opened", message(e));
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function openFile(file: File, handle: Handle | null = null): Promise<void> {
+  if (file.size > 400 * 1024 * 1024) {
+    say("That file is larger than 400 MB, which this app does not open.", true);
+    return;
+  }
+  await openBytes(file.name, new Uint8Array(await file.arrayBuffer()), handle);
+}
+
+async function pickAndOpen(): Promise<void> {
+  if (busy) return;
+  if ("showOpenFilePicker" in window) {
+    try {
+      const [h] = await window.showOpenFilePicker({
+        types: [
+          { description: "Spreadsheets", accept: { [MIME_XLSX]: [".xlsx", ".xlsm"], "text/csv": [".csv"], "text/tab-separated-values": [".tsv"], "text/plain": [".txt"] } },
+        ],
+      });
+      await openFile(await h.getFile(), h);
+    } catch (e) {
+      if ((e as DOMException).name !== "AbortError") say(message(e), true);
+    }
+    return;
+  }
+  $<HTMLInputElement>("file-input").click();
+}
+
+function download(bytes: Uint8Array | string, filename: string, type: string): void {
+  const blob = new Blob([bytes as BlobPart], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+async function save(forceNew: boolean): Promise<void> {
+  if (busy) return;
+  if (grid.isEditing) grid.commit();
+  setBusy(true);
+  try {
+    const bytes = await engine.xlsx();
+    const filename = `${doc.name.replace(/\.(xlsx|csv|tsv|txt)$/i, "")}.xlsx`;
+    let handle: Handle | null = doc.handle;
+    if (handle && !forceNew) {
+      const w = await handle.createWritable();
+      await w.write(bytes as BlobPart);
+      await w.close();
+      say(`Saved ${handle.name}.`);
+    } else if ("showSaveFilePicker" in window) {
+      try {
+        handle = await window.showSaveFilePicker({ suggestedName: filename, types: [{ description: "Excel workbook", accept: { [MIME_XLSX]: [".xlsx"] } }] });
+        const w = await handle.createWritable();
+        await w.write(bytes as BlobPart);
+        await w.close();
+        doc.handle = handle;
+        doc.name = handle.name;
+        say(`Saved ${handle.name}.`);
+      } catch (e) {
+        if ((e as DOMException).name === "AbortError") {
+          say("Not saved.");
+          return;
+        }
+        throw e;
+      }
+    } else {
+      download(bytes, filename, MIME_XLSX);
+      doc.name = filename;
+      say(`Saved ${filename} to your Downloads folder (this browser cannot save over the original).`);
+    }
+    setDirty(false);
+  } catch (e) {
+    say(`Not saved: ${message(e)}`, true);
+    showNotice("The file was not saved", `${message(e)} Your changes are still open here and are backed up in this browser.`);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function saveCsv(): Promise<void> {
+  if (busy) return;
+  if (grid.isEditing) grid.commit();
+  try {
+    const text = await engine.csv(active);
+    download(text, `${sheets[active].name}.csv`, "text/csv");
+    say(`Saved ${sheets[active].name}.csv (one sheet, values as shown; formulas and formatting are not kept in a CSV).`);
+  } catch (e) {
+    say(`Not saved: ${message(e)}`, true);
+  }
+}
+
+function showNotice(title: string, text: string): void {
+  const n = $("notice");
+  const h = document.createElement("h2");
+  h.textContent = title;
+  const p = document.createElement("p");
+  p.textContent = text;
+  const b = document.createElement("button");
+  b.textContent = "Dismiss";
+  b.addEventListener("click", () => {
+    n.hidden = true;
+  });
+  n.replaceChildren(h, p, b);
+  n.hidden = false;
+}
+
+// ----- editing commands -----
+
+const sel = (): Range => grid.range;
+const wholeColumns = (r: Range) => r.r0 === 0 && r.r1 >= MAX_ROWS - 1;
+const wholeRows = (r: Range) => r.c0 === 0 && r.c1 >= MAX_COLS - 1;
+
+async function changed(): Promise<void> {
+  setDirty(true);
+  grid.invalidate();
+  void refreshBar();
+  void refreshSummary();
+}
+
+async function run(f: () => Promise<unknown>, doneMessage?: string): Promise<void> {
+  if (busy) return;
+  if (grid.isEditing) grid.commit();
+  try {
+    await f();
+    await changed();
+    if (doneMessage) say(doneMessage);
+  } catch (e) {
+    say(message(e), true);
+  }
+}
+
+let barSeq = 0;
+async function refreshBar(): Promise<void> {
+  const seq = ++barSeq;
+  const { row, col } = grid.anchor;
+  try {
+    const [text, look] = await Promise.all([engine.content(active, row, col), engine.look(active, row, col)]);
+    if (seq !== barSeq) return;
+    if (!grid.isEditing) $<HTMLInputElement>("formula").value = text;
+    reflect(look);
+  } catch {
+    /* ignore */
+  }
+}
+
+function reflect(look: Look): void {
+  const pressed = (id: string, on: boolean) => $(id).setAttribute("aria-pressed", String(on));
+  pressed("f-bold", look.b);
+  pressed("f-italic", look.i);
+  pressed("f-underline", look.u);
+  pressed("f-strike", look.strike);
+  pressed("f-left", look.h === "left");
+  pressed("f-center", look.h === "center");
+  pressed("f-right", look.h === "right");
+  const select = $<HTMLSelectElement>("f-numfmt");
+  const known = FORMATS.find((f) => f[1].toLowerCase() === look.fmt.toLowerCase());
+  select.value = known ? known[1] : "custom";
+  if (!known) {
+    const o = select.querySelector<HTMLOptionElement>('option[value="custom"]')!;
+    o.textContent = look.fmt;
+  }
+  $("f-fill-icon").style.color = look.fill || "";
+  $("f-color-icon").style.color = look.color || "";
+}
+
+let sumSeq = 0;
+async function refreshSummary(): Promise<void> {
+  const seq = ++sumSeq;
+  const r = sel();
+  const el = $("summary");
+  if (r.r0 === r.r1 && r.c0 === r.c1) {
+    el.textContent = "";
+    return;
+  }
+  try {
+    const s = await engine.stats(active, r);
+    if (seq !== sumSeq) return;
+    const f = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 6 });
+    el.textContent = s.nums ? `Count ${f(s.count)}   Sum ${f(s.sum)}   Average ${f(s.sum / s.nums)}   Min ${f(s.min)}   Max ${f(s.max)}` : s.count ? `Count ${f(s.count)}` : "";
+  } catch {
+    el.textContent = "";
+  }
+}
+
+const style = (path: string, value: string) => run(() => engine.style(active, sel(), path, value));
+
+async function toggle(path: "font.b" | "font.i" | "font.u" | "font.strike", id: string): Promise<void> {
+  const on = $(id).getAttribute("aria-pressed") !== "true";
+  await style(path, String(on));
+}
+
+async function copy(cut: boolean): Promise<void> {
+  if (grid.isEditing) return;
+  try {
+    const text = await engine.copy(active, sel());
+    clipText = text;
+    clipCut = cut ? sel() : null;
+    grid.setMarker(sel());
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      /* the browser refused: pasting inside the app still works */
+    }
+    say(cut ? "Cut: choose where to paste." : "Copied.");
+  } catch (e) {
+    say(message(e), true);
+  }
+}
+
+async function paste(): Promise<void> {
+  if (grid.isEditing || busy) return;
+  let text = clipText ?? "";
+  try {
+    const t = await navigator.clipboard.readText();
+    if (t) text = t;
+  } catch {
+    /* use the app's own copy */
+  }
+  if (!text) {
+    say("There is nothing to paste.", true);
+    return;
+  }
+  await pasteText(text);
+}
+
+async function pasteText(text: string): Promise<void> {
+  const at = sel();
+  const cut = !!clipCut && text === clipText;
+  await run(async () => {
+    const r = await engine.paste(active, at.r0, at.c0, text, cut);
+    if (cut) clipCut = null;
+    grid.setMarker(null);
+    if (r) grid.selectRange({ row: r.r0, col: r.c0 }, { row: r.r1, col: r.c1 });
+  });
+}
+
+async function clearCells(): Promise<void> {
+  await run(() => engine.clear(active, sel()));
+}
+
+async function undoRedo(kind: "undo" | "redo"): Promise<void> {
+  if (busy || grid.isEditing) return;
+  try {
+    const h = await (kind === "undo" ? engine.undo() : engine.redo());
+    sheets = await engine.sheets();
+    if (active >= sheets.length) active = sheets.length - 1;
+    renderTabs();
+    grid.invalidate();
+    setDirty(true);
+    void refreshBar();
+    $<HTMLButtonElement>("e-undo").disabled = !h.undo;
+    $<HTMLButtonElement>("e-redo").disabled = !h.redo;
+    say(kind === "undo" ? "Undone." : "Redone.");
+  } catch (e) {
+    say(message(e), true);
+  }
+}
+
+async function insertRemove(kind: "insert" | "remove", axis?: "row" | "col"): Promise<void> {
+  const r = sel();
+  const a = axis ?? (wholeColumns(r) ? "col" : "row");
+  const at = a === "row" ? r.r0 : r.c0;
+  const count = a === "row" ? r.r1 - r.r0 + 1 : r.c1 - r.c0 + 1;
+  await run(() => (kind === "insert" ? engine.insert(active, a, at, count) : engine.remove(active, a, at, count)), `${kind === "insert" ? "Inserted" : "Deleted"} ${count.toLocaleString()} ${a === "row" ? "row" : "column"}${count === 1 ? "" : "s"}.`);
+}
+
+async function fill(direction: "down" | "right"): Promise<void> {
+  const r = sel();
+  if (direction === "down" ? r.r1 === r.r0 : r.c1 === r.c0) {
+    say(direction === "down" ? "Select two or more rows to fill down." : "Select two or more columns to fill right.", true);
+    return;
+  }
+  await run(() => engine.fill(active, r, direction));
+}
+
+async function autoSum(): Promise<void> {
+  const { row, col } = grid.anchor;
+  await run(async () => {
+    // numbers directly above the cell, or else directly to the left
+    const probe = async (dr: number, dc: number) => {
+      let n = 0;
+      let r = row + dr;
+      let c = col + dc;
+      while (r >= 0 && c >= 0) {
+        const b = await engine.window(active, r, c, r, c);
+        if (b.kinds[0] !== 1) break;
+        n++;
+        r += dr;
+        c += dc;
+      }
+      return n;
+    };
+    const up = await probe(-1, 0);
+    const left = up ? 0 : await probe(0, -1);
+    if (!up && !left) throw new Error("There are no numbers above or to the left to add up.");
+    const a = up ? cellName(row - up, col) : cellName(row, col - left);
+    const b = up ? cellName(row - 1, col) : cellName(row, col - 1);
+    await engine.set(active, row, col, `=SUM(${a}:${b})`);
+  });
+}
+
+async function setNow(kind: "date" | "time"): Promise<void> {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  const text = kind === "date" ? `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` : `${p(d.getHours())}:${p(d.getMinutes())}`;
+  const { row, col } = grid.anchor;
+  await run(() => engine.set(active, row, col, text));
+}
+
+async function sort(ascending: boolean): Promise<void> {
+  const r = sel();
+  const { row, col } = grid.anchor;
+  await run(async () => {
+    let block: Range | null = r.r0 === r.r1 && r.c0 === r.c1 ? await engine.region(active, row, col) : r;
+    if (!block) throw new Error("Select a cell inside your data first.");
+    if (wholeColumns(block)) {
+      const e = await engine.extent(active);
+      block = { ...block, r1: Math.max(block.r0, e.rows - 1) };
+    }
+    if (block.r1 <= block.r0) throw new Error("There is only one row, so there is nothing to sort.");
+    // a first row of text above numbers is taken as headings
+    const top = await engine.window(active, block.r0, block.c0, Math.min(block.r0 + 1, block.r1), block.c1);
+    const w = block.c1 - block.c0 + 1;
+    const header = Array.from({ length: w }, (_, i) => top.kinds[i]).every((k) => k === 2 || k === 0) && Array.from({ length: w }, (_, i) => top.kinds[w + i]).some((k) => k === 1);
+    const key = clamp(col, block.c0, block.c1);
+    await engine.sort(active, block, key, ascending, header);
+    say(`Sorted ${rangeName(block)} by column ${String.fromCharCode(65 + (key % 26))}, ${ascending ? "A to Z" : "Z to A"}${header ? " (first row kept as headings)" : ""}.`);
+  });
+}
+
+// ----- number formats -----
+
+const FORMATS: [string, string][] = [
+  ["General", "General"],
+  ["Number", "#,##0.00"],
+  ["Integer", "0"],
+  ["Currency", "$#,##0.00"],
+  ["Percent", "0%"],
+  ["Percent (2 decimals)", "0.00%"],
+  ["Date", "d-mmm-yy"],
+  ["Date (ISO)", "yyyy-mm-dd"],
+  ["Time", "h:mm AM/PM"],
+  ["Scientific", "0.00E+00"],
+  ["Text", "@"],
+];
+
+/** The number format with one more or one fewer decimal place. */
+export function withDecimals(fmt: string, delta: number): string {
+  if (fmt === "General" || fmt === "general") return delta > 0 ? "0.0" : "0";
+  const m = /^([^.]*?)(?:\.(0+))?(%?)$/.exec(fmt);
+  if (!m) return fmt;
+  const places = Math.max(0, (m[2]?.length ?? 0) + delta);
+  return `${m[1]}${places ? "." + "0".repeat(places) : ""}${m[3]}`;
+}
+
+async function decimals(delta: number): Promise<void> {
+  const { row, col } = grid.anchor;
+  const look = await engine.look(active, row, col);
+  await style("num_fmt", withDecimals(look.fmt, delta));
+}
+
+// ----- find and replace -----
+
+let matches: { sheet: number; row: number; col: number }[] = [];
+let matchIndex = -1;
+
+function openFind(replace = false): void {
+  const bar = $("findbar");
+  bar.hidden = false;
+  const input = $<HTMLInputElement>("find-text");
+  const r = sel();
+  if (r.r0 === r.r1 && r.c0 === r.c1 && !input.value) void engine.content(active, r.r0, r.c0).then((t) => t && !t.startsWith("=") && !input.value && (input.value = t.slice(0, 100)));
+  (replace ? $<HTMLInputElement>("find-by") : input).focus();
+  input.select();
+}
+
+function closeFind(): void {
+  $("findbar").hidden = true;
+  grid.setFound([]);
+  matches = [];
+  grid.focus();
+}
+
+async function findAll(): Promise<boolean> {
+  const q = $<HTMLInputElement>("find-text").value;
+  if (!q) {
+    $("find-status").textContent = "";
+    grid.setFound([]);
+    matches = [];
+    return false;
+  }
+  const book = $<HTMLInputElement>("find-book").checked;
+  matches = await engine.find(q, $<HTMLInputElement>("find-case").checked, $<HTMLInputElement>("find-whole").checked, false, book ? null : active);
+  grid.setFound(matches.filter((m) => m.sheet === active));
+  $("find-status").textContent = matches.length ? `${matches.length.toLocaleString()} found` : "Nothing found";
+  return matches.length > 0;
+}
+
+async function findStep(dir: 1 | -1): Promise<void> {
+  if (!(await findAll())) return;
+  const { row, col } = grid.anchor;
+  const order = matches.map((m, i) => ({ m, i }));
+  const here = (m: { sheet: number; row: number; col: number }) => (m.sheet - active) * 1e12 + m.row * 20000 + m.col;
+  const cur = active * 0 * 1e12 + row * 20000 + col;
+  let pick = dir === 1 ? order.find((o) => here(o.m) > cur) : [...order].reverse().find((o) => here(o.m) < cur);
+  pick ??= dir === 1 ? order[0] : order[order.length - 1];
+  matchIndex = pick.i;
+  const m = pick.m;
+  if (m.sheet !== active) await showSheet(m.sheet);
+  grid.select({ row: m.row, col: m.col });
+  $("find-status").textContent = `${matchIndex + 1} of ${matches.length.toLocaleString()}`;
+}
+
+async function replaceAll(): Promise<void> {
+  const q = $<HTMLInputElement>("find-text").value;
+  if (!q) return;
+  await run(async () => {
+    const n = await engine.replaceAll(q, $<HTMLInputElement>("find-by").value, $<HTMLInputElement>("find-case").checked, $<HTMLInputElement>("find-whole").checked, $<HTMLInputElement>("find-book").checked ? null : active);
+    $("find-status").textContent = n ? `Replaced ${n.toLocaleString()}` : "Nothing to replace";
+  });
+  await findAll();
+}
+
+async function replaceOne(): Promise<void> {
+  const { row, col } = grid.anchor;
+  const q = $<HTMLInputElement>("find-text").value;
+  if (!q) return;
+  const content = await engine.content(active, row, col);
+  const mc = $<HTMLInputElement>("find-case").checked;
+  const hit = mc ? content.includes(q) : content.toLowerCase().includes(q.toLowerCase());
+  if (hit) {
+    const esc = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const by = $<HTMLInputElement>("find-by").value;
+    const next = $<HTMLInputElement>("find-whole").checked ? by : content.replace(new RegExp(esc, mc ? "" : "i"), () => by);
+    await run(() => engine.set(active, row, col, next));
+  }
+  await findStep(1);
+}
+
+// ----- keyboard -----
+
+function onKey(e: KeyboardEvent): void {
+  const target = e.target as HTMLElement;
+  const inField = target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA";
+  const m = mod(e);
+  const key = e.key.toLowerCase();
+
+  // shortcuts that work everywhere
+  if (m && !e.altKey) {
+    const handled = (f: () => void) => {
+      e.preventDefault();
+      f();
+    };
+    if (key === "s") return handled(() => void save(e.shiftKey));
+    if (key === "o") return handled(() => void pickAndOpen());
+    if (key === "n" && !e.shiftKey) return handled(() => void newBook());
+    if (key === "/" || key === "?") return handled(showKeys);
+    if (key === "f" && !e.shiftKey) return handled(() => openFind(false));
+    if (key === "h" && (e.shiftKey || e.ctrlKey)) return handled(() => openFind(true));
+  }
+  if (e.key === "F1") {
+    e.preventDefault();
+    showKeys();
+    return;
+  }
+  if (inField) {
+    if (target.id === "namebox" && e.key === "Enter") {
+      e.preventDefault();
+      goTo((target as HTMLInputElement).value);
+    } else if (target.id === "formula") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void commitBar(0);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        void refreshBar().then(() => grid.focus());
+      }
+    } else if (target.closest("#findbar")) {
+      if (e.key === "Escape") closeFind();
+      else if (e.key === "Enter" && target.id === "find-text") {
+        e.preventDefault();
+        void findStep(e.shiftKey ? -1 : 1);
+      }
+    }
+    return;
+  }
+  if (document.querySelector("dialog[open]") || document.querySelector(".menu")) return;
+  if (grid.isEditing) return;
+  void gridKey(e, m, key);
+}
+
+async function commitBar(dr: number): Promise<void> {
+  const text = $<HTMLInputElement>("formula").value;
+  const { row, col } = grid.anchor;
+  await run(() => engine.set(active, row, col, text));
+  grid.select({ row: clamp(row + dr, 0, MAX_ROWS - 1), col });
+  grid.focus();
+}
+
+function goTo(text: string): void {
+  const r = parseRange(text.trim());
+  if (!r) {
+    say(`“${text}” is not a cell such as B7 or a range such as A1:C5.`, true);
+    void refreshNameBox();
+    return;
+  }
+  grid.selectRange({ row: r.r0, col: r.c0 }, { row: r.r1, col: r.c1 });
+  grid.reveal({ row: r.r0, col: r.c0 });
+  grid.focus();
+}
+
+async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void> {
+  const act = (f: () => unknown) => {
+    e.preventDefault();
+    void f();
+  };
+  const cur = grid.cursor;
+  const move = async (dr: number, dc: number) => {
+    e.preventDefault();
+    const extend = e.shiftKey;
+    const from = extend ? grid.cursor : grid.anchor;
+    let next: Cell;
+    if (m) {
+      try {
+        next = await engine.edge(active, from.row, from.col, dr, dc);
+      } catch {
+        next = from;
+      }
+    } else next = { row: from.row + dr, col: from.col + dc };
+    grid.select(next, extend);
+  };
+  if (m && !e.altKey) {
+    switch (key) {
+      case "z":
+        return act(() => undoRedo(e.shiftKey ? "redo" : "undo"));
+      case "y":
+        return act(() => undoRedo("redo"));
+      case "x":
+        return act(() => copy(true));
+      case "c":
+        return act(() => copy(false));
+      case "v":
+        // the browser's paste event delivers the text; if none comes (some browsers hide it), the app's own copy is used
+        pasteSeen = false;
+        window.setTimeout(() => {
+          if (!pasteSeen && clipText) void pasteText(clipText);
+        }, 120);
+        return;
+      case "a":
+        return act(() => grid.selectAll());
+      case "b":
+        return act(() => toggle("font.b", "f-bold"));
+      case "i":
+        return act(() => toggle("font.i", "f-italic"));
+      case "u":
+        return act(() => toggle("font.u", "f-underline"));
+      case "5":
+        return act(() => toggle("font.strike", "f-strike"));
+      case "l":
+        return act(() => style("alignment.horizontal", "left"));
+      case "e":
+        return act(() => style("alignment.horizontal", "center"));
+      case "d":
+        return act(() => fill("down"));
+      case "r":
+        return act(() => fill("right"));
+      case "g":
+        return act(() => findStep(e.shiftKey ? -1 : 1));
+      case ";":
+      case ":":
+        return act(() => setNow(e.shiftKey ? "time" : "date"));
+      case "-":
+        return act(() => insertRemove("remove"));
+      case "=":
+      case "+":
+        return e.shiftKey ? act(() => insertRemove("insert")) : undefined;
+      case "home":
+        return act(() => grid.select({ row: 0, col: 0 }, e.shiftKey));
+      case "end":
+        return act(async () => {
+          const x = await engine.extent(active);
+          grid.select({ row: Math.max(0, x.rows - 1), col: Math.max(0, x.cols - 1) }, e.shiftKey);
+        });
+    }
+    if (e.ctrlKey && e.shiftKey && FORMAT_KEYS[e.code]) return act(() => style("num_fmt", FORMAT_KEYS[e.code]));
+    if (e.code === "Backquote" && e.ctrlKey && e.shiftKey) return act(() => style("num_fmt", "General"));
+  }
+  if (e.ctrlKey && e.shiftKey && FORMAT_KEYS[e.code]) return act(() => style("num_fmt", FORMAT_KEYS[e.code]));
+  if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "-" || e.key === "_")) return act(() => insertRemove("remove"));
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && (e.key === "+" || e.key === "=")) return act(() => insertRemove("insert"));
+  if (e.altKey && (e.key === "=" || e.code === "Equal")) return act(autoSum);
+  if (e.altKey && !m && e.key.length === 1 && !e.ctrlKey && key !== "enter") {
+    /* option+letter on a Mac types special characters: let it start an edit */
+  }
+  switch (e.key) {
+    case "ArrowUp":
+      return void move(-1, 0);
+    case "ArrowDown":
+      return void move(1, 0);
+    case "ArrowLeft":
+      return void move(0, -1);
+    case "ArrowRight":
+      return void move(0, 1);
+    case "Tab":
+      return act(() => grid.select({ row: grid.anchor.row, col: grid.anchor.col + (e.shiftKey ? -1 : 1) }));
+    case "Enter":
+      return act(() => (e.altKey ? undefined : grid.select({ row: grid.anchor.row + (e.shiftKey ? -1 : 1), col: grid.anchor.col })));
+    case "F2":
+      return act(() => grid.startEdit(false));
+    case "Home":
+      return act(() => grid.select({ row: e.shiftKey ? cur.row : grid.anchor.row, col: 0 }, e.shiftKey));
+    case "End":
+      return;
+    case "PageDown":
+      return act(() => grid.select({ row: grid.anchor.row + grid.pageRows(), col: grid.anchor.col }, e.shiftKey));
+    case "PageUp":
+      return act(() => grid.select({ row: grid.anchor.row - grid.pageRows(), col: grid.anchor.col }, e.shiftKey));
+    case "Delete":
+    case "Backspace":
+      return act(clearCells);
+    case "Escape":
+      return act(() => {
+        grid.setMarker(null);
+        clipCut = null;
+      });
+    case " ":
+      if (e.shiftKey) return act(() => grid.selectRange({ row: grid.anchor.row, col: 0 }, { row: grid.cursor.row, col: MAX_COLS - 1 }));
+      if (e.ctrlKey) return act(() => grid.selectRange({ row: 0, col: grid.anchor.col }, { row: MAX_ROWS - 1, col: grid.cursor.col }));
+      break;
+  }
+  // typing a character starts an edit that replaces the content
+  if (!m && !e.altKey && e.key.length === 1) {
+    e.preventDefault();
+    void grid.startEdit(true, e.key);
+  }
+}
+
+function showKeys(): void {
+  info("Keyboard shortcuts", shortcutList());
+}
+
+async function refreshNameBox(): Promise<void> {
+  const r = sel();
+  const merged = r.r0 === r.r1 && r.c0 === r.c1;
+  $<HTMLInputElement>("namebox").value = merged ? cellName(grid.anchor.row, grid.anchor.col) : rangeName(r);
+}
+
+// ----- context menu -----
+
+function contextMenu(x: number, y: number): void {
+  const r = sel();
+  const rows = wholeRows(r);
+  const cols = wholeColumns(r);
+  showMenu(x, y, [
+    { label: "Cut", hint: isMac ? "⌘X" : "Ctrl+X", run: () => void copy(true) },
+    { label: "Copy", hint: isMac ? "⌘C" : "Ctrl+C", run: () => void copy(false) },
+    { label: "Paste", hint: isMac ? "⌘V" : "Ctrl+V", run: () => void paste() },
+    { separator: true },
+    { label: cols ? "Insert columns" : "Insert rows", run: () => void insertRemove("insert", cols ? "col" : "row") },
+    { label: cols ? "Delete columns" : "Delete rows", run: () => void insertRemove("remove", cols ? "col" : "row") },
+    ...(!rows && !cols ? [{ label: "Insert columns", run: () => void insertRemove("insert", "col") }, { label: "Delete columns", run: () => void insertRemove("remove", "col") }] : []),
+    { separator: true },
+    { label: "Clear contents", hint: "Delete", run: () => void clearCells() },
+    { label: "Clear formats", run: () => void run(() => engine.clearFormats(active, sel())) },
+    { separator: true },
+    { label: "Sort A to Z", run: () => void sort(true) },
+    { label: "Sort Z to A", run: () => void sort(false) },
+  ]);
+}
+
+// ----- start -----
+
+function setup(): void {
+  const host = $("grid");
+  grid = new Grid(host, engine, {
+    select(cell, range) {
+      void refreshNameBox();
+      if (range.r0 === range.r1 && range.c0 === range.c1) void refreshBar();
+      else void refreshBar();
+      void refreshSummary();
+      grid.linked = $("formula");
+      cell;
+    },
+    changed() {
+      setDirty(true);
+      void refreshBar();
+    },
+    editing(on) {
+      if (on) $<HTMLInputElement>("formula").value = grid.editText;
+    },
+    error(m) {
+      say(`Something went wrong: ${m}`, true);
+    },
+    columnResized(c0, c1, width) {
+      void engine.setWidth(active, c0, c1, width).then(() => setDirty(true));
+    },
+    contextMenu,
+  });
+  grid.linked = $("formula");
+  const editor = grid.editor;
+  editor.addEventListener("input", () => ($<HTMLInputElement>("formula").value = editor.value));
+  $<HTMLInputElement>("formula").addEventListener("input", (e) => {
+    if (grid.isEditing) editor.value = (e.target as HTMLInputElement).value;
+  });
+
+  // number format list
+  const select = $<HTMLSelectElement>("f-numfmt");
+  for (const [label, value] of FORMATS) select.append(new Option(label, value));
+  select.append(new Option("Custom", "custom"));
+  select.addEventListener("change", () => {
+    if (select.value !== "custom") void style("num_fmt", select.value);
+  });
+
+  const click = (id: string, f: () => unknown) => $(id).addEventListener("click", () => void f());
+  click("b-new", newBook);
+  click("b-open", pickAndOpen);
+  click("b-save", () => save(false));
+  click("b-saveas", () => save(true));
+  click("b-csv", saveCsv);
+  click("b-keys", showKeys);
+  click("e-undo", () => undoRedo("undo"));
+  click("e-redo", () => undoRedo("redo"));
+  click("e-cut", () => copy(true));
+  click("e-copy", () => copy(false));
+  click("e-paste", paste);
+  click("f-bold", () => toggle("font.b", "f-bold"));
+  click("f-italic", () => toggle("font.i", "f-italic"));
+  click("f-underline", () => toggle("font.u", "f-underline"));
+  click("f-strike", () => toggle("font.strike", "f-strike"));
+  click("f-nofill", () => style("fill.color", ""));
+  click("f-autocolor", () => style("font.color", ""));
+  click("f-left", () => style("alignment.horizontal", "left"));
+  click("f-center", () => style("alignment.horizontal", "center"));
+  click("f-right", () => style("alignment.horizontal", "right"));
+  click("f-dec-more", () => decimals(1));
+  click("f-dec-less", () => decimals(-1));
+  click("f-clear", () => run(() => engine.clearFormats(active, sel())));
+  click("f-sum", autoSum);
+  $("f-border").addEventListener("click", (e) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const item = (label: string, type: string) => ({ label, run: () => void run(() => engine.border(active, sel(), type)) });
+    showMenu(r.left, r.bottom, [item("All borders", "All"), item("Outside borders", "Outer"), item("Inside borders", "Inner"), { separator: true }, item("Bottom border", "Bottom"), item("Top border", "Top"), item("Left border", "Left"), item("Right border", "Right"), { separator: true }, item("No border", "None")], "Borders");
+  });
+  $<HTMLInputElement>("f-fill").addEventListener("input", (e) => void style("fill.color", (e.target as HTMLInputElement).value));
+  $<HTMLInputElement>("f-color").addEventListener("input", (e) => void style("font.color", (e.target as HTMLInputElement).value));
+  click("s-insrow", () => insertRemove("insert", "row"));
+  click("s-delrow", () => insertRemove("remove", "row"));
+  click("s-inscol", () => insertRemove("insert", "col"));
+  click("s-delcol", () => insertRemove("remove", "col"));
+  click("s-fillv", () => fill("down"));
+  click("s-fillh", () => fill("right"));
+  click("s-date", () => setNow("date"));
+  click("s-time", () => setNow("time"));
+  click("d-sortaz", () => sort(true));
+  click("d-sortza", () => sort(false));
+  click("d-find", () => openFind(false));
+  click("find-next", () => findStep(1));
+  click("find-prev", () => findStep(-1));
+  click("find-all", replaceAll);
+  click("find-replace", replaceOne);
+  click("find-close", closeFind);
+  for (const id of ["find-case", "find-whole", "find-book"]) $(id).addEventListener("change", () => void findAll());
+  $("find-text").addEventListener("input", () => void findAll());
+
+  // toolbar tabs
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>(".ribbon-tabs [role=tab]")];
+  const showTab = (name: string, focus = false) => {
+    for (const t of tabs) {
+      const on = t.dataset.tab === name;
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+      const p = document.getElementById(`tab-${t.dataset.tab}`);
+      if (p) p.hidden = !on;
+      if (on && focus) t.focus();
+    }
+  };
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => showTab(t.dataset.tab ?? "home"));
+    t.addEventListener("keydown", (e) => {
+      const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : null;
+      if (to === null) return;
+      e.preventDefault();
+      showTab(tabs[(to + tabs.length) % tabs.length].dataset.tab ?? "home", true);
+    });
+  });
+
+  // the name box takes a click to select all of it
+  $("namebox").addEventListener("focus", (e) => (e.target as HTMLInputElement).select());
+  document.addEventListener("keydown", onKey);
+  // pasting: the browser's own paste event carries the text
+  document.addEventListener("paste", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.tagName === "INPUT" || grid.isEditing) return;
+    const text = e.clipboardData?.getData("text/plain");
+    pasteSeen = true;
+    if (text) {
+      e.preventDefault();
+      void pasteText(text);
+    }
+  });
+  document.addEventListener("copy", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.tagName === "INPUT" || grid.isEditing) return;
+    e.preventDefault();
+    void copy(false);
+  });
+  document.addEventListener("cut", (e) => {
+    const t = e.target as HTMLElement;
+    if (t.tagName === "INPUT" || grid.isEditing) return;
+    e.preventDefault();
+    void copy(true);
+  });
+  // dropping a file opens it
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const f = e.dataTransfer?.files[0];
+    if (f) void openFile(f);
+  });
+  $<HTMLInputElement>("file-input").addEventListener("change", (e) => {
+    const input = e.target as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = "";
+    if (f) void openFile(f);
+  });
+  window.addEventListener("beforeunload", (e) => {
+    if (doc.dirty) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+  // files opened from Finder or the Dock
+  window.launchQueue?.setConsumer(async (params) => {
+    const h = params.files[0];
+    if (h) await openFile(await h.getFile(), h);
+  });
+  setupPwa($("badge"), $<HTMLButtonElement>("b-install"), say);
+}
+
+async function start(): Promise<void> {
+  setup();
+  renderTabs();
+  try {
+    const opened = await engine.newBook();
+    sheets = opened.sheets;
+    renderTabs();
+    await grid.setSheet(0);
+    refreshTitle();
+    say("Ready. Type into a cell, open a file with Open or drop one on the page. Press ⌘/ for the keyboard shortcuts.");
+  } catch (e) {
+    say(`The calculation engine did not start: ${message(e)}`, true);
+    return;
+  }
+  const params = new URLSearchParams(location.search);
+  if (params.has("open")) void pickAndOpen();
+  try {
+    const saved = await loadBackup();
+    if (saved && !window.launchQueue) {
+      const when = new Date(saved.savedAt).toLocaleString();
+      const r = await ask("Unsaved work was found", [`“${saved.name}” was open and had changes that were not saved (backed up ${when}). Restore it?`], [
+        { label: "Discard it", value: "no" },
+        { label: "Restore it", value: "yes", primary: true },
+      ]);
+      if (r === "yes") {
+        await show(await engine.restore(saved.bytes), { name: saved.name, handle: null, dirty: true });
+        say(`Restored unsaved work from ${when}. Save it to keep it.`);
+      } else await clearBackup();
+    }
+  } catch {
+    /* no backup available */
+  }
+}
+
+void start();
+void parseCell;

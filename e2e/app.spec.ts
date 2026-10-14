@@ -1,0 +1,142 @@
+import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+
+async function start(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+    delete (window as { showOpenFilePicker?: unknown }).showOpenFilePicker;
+  });
+  await page.goto("/");
+  await expect(page.locator("#status")).toContainText("Ready");
+}
+const cell = (page: Page, col: number, row: number) => page.locator(".grid-scroller").click({ position: { x: 54 + 90 * col + 40, y: 26 + 22 * row + 10 } });
+async function goTo(page: Page, name: string): Promise<void> {
+  await page.locator("#namebox").fill(name);
+  await page.locator("#namebox").press("Enter");
+  await expect(page.locator("#namebox")).toHaveValue(name);
+}
+
+test("typing, formulas, formatting, undo and the keyboard shortcuts", async ({ page }) => {
+  const problems: string[] = [];
+  const foreign: string[] = [];
+  page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+  page.on("pageerror", (e) => problems.push(String(e)));
+  page.on("request", (r) => {
+    if (!r.url().startsWith("http://localhost:4173") && !r.url().startsWith("blob:") && !r.url().startsWith("data:")) foreign.push(r.url());
+  });
+  await start(page);
+  await cell(page, 0, 0);
+  await page.keyboard.type("5");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("7");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("=A1+B1");
+  await page.keyboard.press("Enter");
+  await goTo(page, "A1:C1");
+  await expect(page.locator("#summary")).toContainText("Sum 24");
+  await goTo(page, "C1");
+  await expect(page.locator("#formula")).toHaveValue("=A1+B1");
+
+  // formatting by shortcut, undo and redo
+  await goTo(page, "A1");
+  await page.keyboard.press("Control+b");
+  await expect(page.locator("#f-bold")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Control+z");
+  await expect(page.locator("#f-bold")).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Control+Shift+z");
+  await expect(page.locator("#f-bold")).toHaveAttribute("aria-pressed", "true");
+
+  // copy and paste inside the app, with the formula shifting
+  await goTo(page, "C1");
+  await page.keyboard.press("Control+c");
+  await goTo(page, "C3");
+  await page.keyboard.press("Control+v");
+  await page.waitForTimeout(300);
+  await goTo(page, "C3");
+  await expect(page.locator("#formula")).toHaveValue("=A3+B3");
+
+  // fill down, delete, and the number format shortcut
+  await goTo(page, "A1:A4");
+  await page.keyboard.press("Control+d");
+  await goTo(page, "A4");
+  await expect(page.locator("#formula")).toHaveValue("5");
+  await page.keyboard.press("Delete");
+  await expect(page.locator("#formula")).toHaveValue("");
+  await goTo(page, "B1");
+  await page.keyboard.press("Control+Shift+Digit5");
+  await expect(page.locator("#f-numfmt")).toHaveValue("0%");
+
+  // the shortcut window
+  await page.keyboard.press("Control+/");
+  await expect(page.locator("dialog.info")).toContainText("Keyboard shortcuts");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("dialog.info")).toHaveCount(0);
+
+  expect(foreign).toEqual([]);
+  expect(problems).toEqual([]);
+});
+
+test("save as .xlsx, open it again, sort and find", async ({ page }) => {
+  await start(page);
+  await cell(page, 0, 0);
+  for (const v of ["Name", "Zed", "Amy", "Bob"]) {
+    await page.keyboard.type(v);
+    await page.keyboard.press("Enter");
+  }
+  await goTo(page, "B1");
+  for (const v of ["Qty", "3", "1", "2"]) {
+    await page.keyboard.type(v);
+    await page.keyboard.press("Enter");
+  }
+  // sort by the Name column, A to Z: the heading stays, rows move together
+  await goTo(page, "A2");
+  await page.getByRole("tab", { name: "Data" }).click();
+  await page.locator("#d-sortaz").click();
+  await expect(page.locator("#status")).toContainText("Sorted");
+  await goTo(page, "A2");
+  await expect(page.locator("#formula")).toHaveValue("Amy");
+  await goTo(page, "B2");
+  await expect(page.locator("#formula")).toHaveValue("1");
+
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  expect(saved.suggestedFilename()).toBe("Book1.xlsx");
+  const bytes = readFileSync((await saved.path())!);
+  expect(bytes.subarray(0, 2).toString()).toBe("PK");
+
+  await page.reload();
+  await expect(page.locator("#status")).toContainText("Ready");
+  // (the unsaved-work question is answered: this book was saved, so there is none)
+  await page.locator("#file-input").setInputFiles({ name: "again.xlsx", mimeType: "application/octet-stream", buffer: bytes });
+  await expect(page.locator("#status")).toContainText("Opened again.xlsx");
+  await goTo(page, "A4");
+  await expect(page.locator("#formula")).toHaveValue("Zed");
+
+  // find
+  await page.keyboard.press("Control+f");
+  await page.locator("#find-text").fill("bob");
+  await expect(page.locator("#find-status")).toContainText("1 found");
+  await page.locator("#find-text").press("Enter");
+  await expect(page.locator("#namebox")).toHaveValue("A3");
+});
+
+test("it is an installable app: manifest, icons, file handlers, offline copy", async ({ page, context }) => {
+  await start(page);
+  const manifest = await page.evaluate(async () => (await fetch("/manifest.webmanifest")).json());
+  expect(manifest.display).toBe("standalone");
+  expect(manifest.file_handlers[0].accept["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]).toContain(".xlsx");
+  expect(manifest.file_handlers[0].accept["text/csv"]).toContain(".csv");
+  expect(manifest.shortcuts.length).toBeGreaterThan(0);
+  for (const icon of manifest.icons) {
+    const r = await page.request.get(icon.src);
+    expect(r.status(), icon.src).toBe(200);
+  }
+  await expect(page.locator("#badge")).toHaveText("Works offline", { timeout: 15_000 });
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator("#status")).toContainText("Ready");
+  await cell(page, 0, 0);
+  await page.keyboard.type("=2+2");
+  await page.keyboard.press("Enter");
+  await goTo(page, "A1");
+  await expect(page.locator("#formula")).toHaveValue("=2+2");
+});

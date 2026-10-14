@@ -1,0 +1,57 @@
+// Making the page an app: the service worker (so it opens with no network), the Install button, and files opened
+// from Finder or the Dock (the browser hands them over through the launch queue).
+
+interface InstallEvent extends Event {
+  prompt(): Promise<void>;
+  userChoice: Promise<{ outcome: string }>;
+}
+
+declare global {
+  interface Window {
+    launchQueue?: { setConsumer(f: (p: { files: FileSystemFileHandle[] }) => void): void };
+  }
+}
+
+export function setupPwa(badge: HTMLElement, install: HTMLButtonElement, say: (m: string) => void): void {
+  let deferred: InstallEvent | null = null;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferred = e as InstallEvent;
+    install.hidden = false;
+  });
+  window.addEventListener("appinstalled", () => {
+    install.hidden = true;
+    say("GR Sheet is installed. Find it in your Applications or Dock.");
+  });
+  install.addEventListener("click", async () => {
+    if (!deferred) return;
+    await deferred.prompt();
+    deferred = null;
+    install.hidden = true;
+  });
+  if (window.matchMedia("(display-mode: standalone)").matches) install.hidden = true;
+
+  const show = (text: string) => {
+    badge.hidden = false;
+    badge.textContent = text;
+  };
+  const online = () => (navigator.onLine ? undefined : show("Offline: everything still works"));
+  window.addEventListener("offline", online);
+  window.addEventListener("online", () => badge.textContent && show("Works offline"));
+
+  if (!("serviceWorker" in navigator) || !import.meta.env.PROD) return;
+  navigator.serviceWorker
+    .register("/sw.js")
+    .then((reg) => {
+      const done = () => show(navigator.onLine ? "Works offline" : "Offline: everything still works");
+      if (reg.active) done();
+      reg.addEventListener("updatefound", () => {
+        const w = reg.installing;
+        w?.addEventListener("statechange", () => {
+          if (w.state === "activated") done();
+        });
+      });
+      navigator.serviceWorker.ready.then(done).catch(() => {});
+    })
+    .catch(() => show("Offline copy not available"));
+}
