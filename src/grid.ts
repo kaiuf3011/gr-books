@@ -4,6 +4,7 @@ import { type ChartDef, type ChartColors, type SeriesData, drawChart } from "./c
 import type { Block, Deco, Engine, Kind, Look, TableInfo } from "./engine";
 import type { Anchor, Link, Note, PictureInfo } from "./extras";
 import { ask } from "./dialog";
+import { lineHeight, wrapLines } from "./wrap";
 import type { Validation } from "./rules";
 import { rects } from "./rules";
 import { type Cell, type Range, MAX_COLS, MAX_ROWS, clamp, colName, normalize, parseRange } from "./refs";
@@ -105,6 +106,8 @@ export interface GridEvents {
   error(message: string): void;
   columnResized(c0: number, c1: number, width: number): void;
   rowResized(r0: number, r1: number, height: number): void;
+  /** The bottom edge of a row number was double-clicked: make the row as tall as its text needs. */
+  rowFit(row: number): void;
   contextMenu(x: number, y: number): void;
   /** A chart or picture was selected (or none: null). */
   floatSelected(ref: FloatRef | null): void;
@@ -907,8 +910,7 @@ export class Grid {
       return;
     }
     if (h.redge !== null) {
-      this.events.rowResized(h.redge, h.redge, ROW_H);
-      this.setRowHeight(h.redge, h.redge, ROW_H);
+      this.events.rowFit(h.redge);
       return;
     }
     if (!h.header) this.startEdit(false);
@@ -1305,34 +1307,43 @@ export class Grid {
     if (inHeader) ctx.font = ctx.font.replace(/^(italic )?(bold )?/, "$1bold ");
     const isLink = this.links.has(r * MAX_COLS + c);
     ctx.fillStyle = kind === 4 ? p.error : inHeader && !look?.color ? "#ffffff" : look?.color || (isLink ? p.link : p.text);
+    const size = Math.max(6, look?.sz ?? 12);
     const side = look?.h === "left" || look?.h === "right" || look?.h === "center" ? look.h : kind === 1 ? "right" : kind === 3 || kind === 4 ? "center" : "left";
-    const tw = ctx.measureText(t).width;
-    const fits = tw <= cw - 2 * PAD;
-    const align = fits ? side : "left";
-    ctx.textAlign = align;
-    const shift = deco?.icon && align === "left" ? 16 : 0;
-    const tx = (align === "right" ? x + cw - PAD : align === "center" ? x + cw / 2 : x + PAD) + shift;
-    const mid = y + rh / 2 + 1;
+    const iconRoom = deco?.icon ? 16 : 0;
+    // wrapped text breaks into lines the width of the cell; other text is one line (cut at the edge of the cell)
+    const lines = look?.wrap && kind === 2 ? wrapLines(t, cw - 2 * PAD - iconRoom, (s) => ctx.measureText(s).width) : [t];
+    const lh = lineHeight(size);
+    const block = lines.length * lh;
+    const vertical = look?.v === "top" || look?.v === "center" ? look.v : "bottom";
+    const top = vertical === "top" ? y + 3 : vertical === "center" ? y + (rh - block) / 2 : y + rh - block - 3;
     ctx.save();
     ctx.beginPath();
     ctx.rect(x + 1, y + 1, cw - 1, rh - 1);
     ctx.clip();
-    ctx.fillText(t, tx, mid);
-    if (look?.u || look?.strike || isLink) {
-      const left = align === "right" ? tx - tw : align === "center" ? tx - tw / 2 : tx;
-      ctx.strokeStyle = ctx.fillStyle;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      if (look?.u || isLink) {
-        ctx.moveTo(left, Math.round(mid + 7) + 0.5);
-        ctx.lineTo(left + tw, Math.round(mid + 7) + 0.5);
+    lines.forEach((line, k) => {
+      const tw = ctx.measureText(line).width;
+      const align = lines.length === 1 && tw > cw - 2 * PAD ? "left" : side;
+      ctx.textAlign = align;
+      const shift = deco?.icon && align === "left" ? iconRoom : 0;
+      const tx = (align === "right" ? x + cw - PAD : align === "center" ? x + cw / 2 : x + PAD) + shift;
+      const mid = top + k * lh + lh / 2 + 1;
+      ctx.fillText(line, tx, mid);
+      if (line && (look?.u || look?.strike || isLink)) {
+        const left = align === "right" ? tx - tw : align === "center" ? tx - tw / 2 : tx;
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (look?.u || isLink) {
+          ctx.moveTo(left, Math.round(mid + 7) + 0.5);
+          ctx.lineTo(left + tw, Math.round(mid + 7) + 0.5);
+        }
+        if (look?.strike) {
+          ctx.moveTo(left, Math.round(mid - 1) + 0.5);
+          ctx.lineTo(left + tw, Math.round(mid - 1) + 0.5);
+        }
+        ctx.stroke();
       }
-      if (look?.strike) {
-        ctx.moveTo(left, Math.round(mid - 1) + 0.5);
-        ctx.lineTo(left + tw, Math.round(mid - 1) + 0.5);
-      }
-      ctx.stroke();
-    }
+    });
     ctx.restore();
   }
 

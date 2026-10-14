@@ -5,6 +5,7 @@ import { Engine, type Look, type SheetInfo, type TableInfo } from "./engine";
 import { type FloatRef, Grid } from "./grid";
 import { type Anchor, type Link, type PictureInfo, cleanAddress, cleanLocation, looksLikeLink, splitLocation } from "./extras";
 import { ROW_SCALE } from "./layoutops";
+import { textHeight, wrapLines } from "./wrap";
 import { createFilterUi } from "./filterui";
 import { openPrint } from "./printing";
 import { createRulesUi } from "./rulesui";
@@ -367,6 +368,10 @@ function reflect(look: Look): void {
   pressed("f-left", look.h === "left");
   pressed("f-center", look.h === "center");
   pressed("f-right", look.h === "right");
+  pressed("f-wrap", look.wrap);
+  pressed("f-vtop", look.v === "top");
+  pressed("f-vmid", look.v === "center");
+  pressed("f-vbot", look.v === "bottom");
   const select = $<HTMLSelectElement>("f-numfmt");
   const known = FORMATS.find((f) => f[1].toLowerCase() === look.fmt.toLowerCase());
   select.value = known ? known[1] : "custom";
@@ -402,6 +407,42 @@ const style = (path: string, value: string) => run(() => engine.style(active, se
 async function toggle(path: "font.b" | "font.i" | "font.u" | "font.strike", id: string): Promise<void> {
   const on = $(id).getAttribute("aria-pressed") !== "true";
   await style(path, String(on));
+}
+
+/** Makes rows as tall as their text needs (only taller, with `onlyGrow`). Wrapped text is broken into lines first. */
+async function fitRows(r0: number, r1: number, onlyGrow = false): Promise<void> {
+  const ext = await engine.extent(active);
+  const cols = Math.min(ext.cols, 200);
+  const last = Math.min(r1, r0 + 499, Math.max(0, ext.rows - 1));
+  if (cols === 0 || last < r0) return;
+  const b = await engine.window(active, r0, 0, last, cols - 1);
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return;
+  const need: number[] = [];
+  for (let r = r0; r <= last; r++) {
+    let h = 22;
+    for (let c = 0; c < cols; c++) {
+      const i = (r - r0) * cols + c;
+      const t = b.texts[i];
+      if (!t) continue;
+      const look = b.looks[b.styles[i]];
+      const size = Math.max(6, look?.sz ?? 12);
+      ctx.font = `${look?.i ? "italic " : ""}${look?.b ? "bold " : ""}${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+      const lines = look?.wrap && b.kinds[i] === 2 ? wrapLines(t, Math.max(10, grid.columnWidth(c) - 10), (x) => ctx.measureText(x).width).length : 1;
+      h = Math.max(h, lines > 1 || size > 12 ? textHeight(lines, size) : 22);
+    }
+    need.push(h);
+  }
+  // rows that change, grouped in runs of the same height
+  let start = 0;
+  while (start < need.length) {
+    let end = start;
+    while (end + 1 < need.length && need[end + 1] === need[start]) end++;
+    const current = grid.rowHeight(r0 + start);
+    const wanted = need[start];
+    if (wanted !== current && !(onlyGrow && wanted < current)) await engine.setRowsHeight(active, r0 + start, r0 + end, wanted / ROW_SCALE);
+    start = end + 1;
+  }
 }
 
 async function copy(cut: boolean): Promise<void> {
@@ -1514,6 +1555,9 @@ function setup(): void {
     error(m) {
       say(`Something went wrong: ${m}`, true);
     },
+    rowFit(row) {
+      void run(() => fitRows(row, row), "Row height fitted to its text.");
+    },
     rowResized(r0, r1, height) {
       void run(() => engine.setRowsHeight(active, r0, r1, height / ROW_SCALE));
     },
@@ -1547,6 +1591,9 @@ function setup(): void {
       showNoteTip(text, x, y);
     },
     entered(cell, input) {
+      void engine.look(active, cell.row, cell.col).then((look) => {
+        if (look.wrap && input.length > 0) void run(() => fitRows(cell.row, cell.row, true));
+      });
       const url = looksLikeLink(input);
       if (!url || grid.linkAt(cell.row, cell.col)) return;
       void run(() => engine.setLink(active, cellName(cell.row, cell.col), { cellRef: "", target: url, location: "", display: input.trim(), tooltip: "" }));
@@ -1599,6 +1646,15 @@ function setup(): void {
   click("f-dec-less", () => decimals(-1));
   click("f-clear", () => run(() => engine.clearFormats(active, sel())));
   click("f-sum", autoSum);
+  click("f-wrap", async () => {
+    const on = $("f-wrap").getAttribute("aria-pressed") !== "true";
+    await style("alignment.wrap_text", String(on));
+    const r = sel();
+    if (!wholeColumns(r) && !wholeRows(r)) await run(() => fitRows(r.r0, r.r1));
+  });
+  click("f-vtop", () => style("alignment.vertical", "top"));
+  click("f-vmid", () => style("alignment.vertical", "center"));
+  click("f-vbot", () => style("alignment.vertical", "bottom"));
   $("f-border").addEventListener("click", (e) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const item = (label: string, type: string) => ({ label, run: () => void run(() => engine.border(active, sel(), type)) });

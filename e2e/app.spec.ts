@@ -548,3 +548,31 @@ test("a chart and a picture are printed with the cells, also when they reach pas
   expect((text.match(/\/Subtype\s*\/Image/g) ?? []).length).toBeGreaterThanOrEqual(2);
   expect(problems).toEqual([]);
 });
+
+test("wrapped text breaks into lines and the row grows to hold them", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await cell(page, 0, 0);
+  await page.keyboard.type("This is a long sentence that cannot fit on one line of a narrow cell");
+  await page.keyboard.press("Enter");
+  await goTo(page, "A1");
+  const height = async () => {
+    await page.locator('[data-tab="view"]').click();
+    await page.locator("#v-rowh").click();
+    const v = Number(await page.locator("dialog.form input[type=text]").inputValue());
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.locator('[data-tab="home"]').click();
+    return v;
+  };
+  expect(await height()).toBe(22);
+  await page.locator("#f-wrap").click();
+  await expect(page.locator("#f-wrap")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(height).toBeGreaterThan(40);
+  // top alignment is kept, and turning wrap off does not break anything
+  await page.locator("#f-vtop").click();
+  await expect(page.locator("#f-vtop")).toHaveAttribute("aria-pressed", "true");
+  await page.locator("#f-wrap").click();
+  await expect(page.locator("#f-wrap")).toHaveAttribute("aria-pressed", "false");
+  expect(problems).toEqual([]);
+});
