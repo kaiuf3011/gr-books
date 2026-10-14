@@ -22,6 +22,7 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
       ["Undo", "⌘Z"],
       ["Redo", "⇧⌘Z  or  ⌘Y"],
       ["Cut, copy, paste", "⌘X  ⌘C  ⌘V"],
+      ["Paste special (values, formats…)", "⌃⌘V"],
       ["Select all", "⌘A"],
       ["Fill down / right", "⌘D  /  ⌘R"],
       ["Clear the cells", "Delete"],

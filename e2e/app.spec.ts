@@ -620,3 +620,39 @@ test("dragging the fill handle continues a series down and across", async ({ pag
   await expect(page.locator("#formula")).toHaveValue("");
   expect(problems).toEqual([]);
 });
+
+test("paste special pastes only the values, or turns the cells on their side", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await cell(page, 0, 0);
+  await page.keyboard.type("3");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("=A1*2");
+  await page.keyboard.press("Enter");
+  await goTo(page, "A2");
+  await page.keyboard.type("x");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("4");
+  await page.keyboard.press("Enter");
+  await goTo(page, "A1:B2");
+  await page.keyboard.press("Control+c");
+  await expect(page.locator("#status")).toContainText("Copied");
+  // values only: the formula becomes its result
+  await goTo(page, "D1");
+  await page.getByRole("button", { name: "Paste special" }).click();
+  await page.getByRole("menuitem", { name: "Values only" }).click();
+  await expect(page.locator("#status")).toContainText("Pasted the values");
+  await goTo(page, "E1");
+  await expect(page.locator("#formula")).toHaveValue("6");
+  // transposed: the first row becomes the first column
+  await goTo(page, "G1");
+  await page.getByRole("button", { name: "Paste special" }).click();
+  await page.getByRole("menuitem", { name: /Transpose/ }).click();
+  await expect(page.locator("#status")).toContainText("on its side");
+  await goTo(page, "H1");
+  await expect(page.locator("#formula")).toHaveValue("x");
+  await goTo(page, "G2");
+  await expect(page.locator("#formula")).toHaveValue("=F2*2"); // relative references move with the cell, as in an ordinary paste
+  expect(problems).toEqual([]);
+});

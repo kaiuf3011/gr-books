@@ -479,6 +479,26 @@ async function paste(): Promise<void> {
   await pasteText(text);
 }
 
+async function pasteSpecial(kind: string, transpose = false, what = "Pasted"): Promise<void> {
+  if (grid.isEditing || busy) return;
+  const at = sel();
+  await run(async () => {
+    const r = await engine.pasteSpecial(active, at, kind, transpose);
+    grid.selectRange({ row: r.r0, col: r.c0 }, { row: r.r1, col: r.c1 });
+  }, `${what}. Undo takes it back.`);
+}
+
+function pasteSpecialMenu(x: number, y: number): void {
+  showMenu(x, y, [
+    { label: "Values only", run: () => void pasteSpecial("values", false, "Pasted the values") },
+    { label: "Formulas only", run: () => void pasteSpecial("formulas", false, "Pasted the formulas") },
+    { label: "Formats only", run: () => void pasteSpecial("formats", false, "Pasted the formats") },
+    { label: "Values and number formats", run: () => void pasteSpecial("valuesformats", false, "Pasted the values and number formats") },
+    { separator: true },
+    { label: "Transpose (rows become columns)", run: () => void pasteSpecial("all", true, "Pasted turned on its side") },
+  ], "Paste special");
+}
+
 async function pasteText(text: string): Promise<void> {
   const at = sel();
   const cut = !!clipCut && text === clipText;
@@ -813,6 +833,10 @@ async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void>
       case "c":
         return act(() => copy(false));
       case "v":
+        if ((e.ctrlKey && e.metaKey) || (e.ctrlKey && e.altKey)) {
+          const box = $("e-pastespecial").getBoundingClientRect();
+          return act(() => pasteSpecialMenu(box.left, box.bottom));
+        }
         // the browser's paste event delivers the text; if none comes (some browsers hide it), the app's own copy is used
         pasteSeen = false;
         window.setTimeout(() => {
@@ -934,6 +958,7 @@ function contextMenu(x: number, y: number): void {
     { label: "Cut", hint: isMac ? "⌘X" : "Ctrl+X", run: () => void copy(true) },
     { label: "Copy", hint: isMac ? "⌘C" : "Ctrl+C", run: () => void copy(false) },
     { label: "Paste", hint: isMac ? "⌘V" : "Ctrl+V", run: () => void paste() },
+    { label: "Paste special…", hint: isMac ? "⌃⌘V" : "Ctrl+Alt+V", run: () => pasteSpecialMenu(x + 24, y + 24) },
     { separator: true },
     { label: cols ? "Insert columns" : "Insert rows", run: () => void insertRemove("insert", cols ? "col" : "row") },
     { label: cols ? "Delete columns" : "Delete rows", run: () => void insertRemove("remove", cols ? "col" : "row") },
@@ -1640,6 +1665,10 @@ function setup(): void {
   click("e-cut", () => copy(true));
   click("e-copy", () => copy(false));
   click("e-paste", paste);
+  $("e-pastespecial").addEventListener("click", (e) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    pasteSpecialMenu(r.left, r.bottom);
+  });
   click("f-bold", () => toggle("font.b", "f-bold"));
   click("f-italic", () => toggle("font.i", "f-italic"));
   click("f-underline", () => toggle("font.u", "f-underline"));

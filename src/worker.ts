@@ -221,6 +221,17 @@ const ops: Record<string, (...a: never[]) => unknown> = {
     x.pasteGrid({ sheet, row: row + 1, column: col + 1, width: 1, height: 1 }, rows);
     return { r0: row, c0: col, r1: row + rows.length - 1, c1: col + Math.max(...rows.map((r) => r.length)) - 1 };
   },
+  /** Pastes what was copied in the app with only some of it: its values, formulas, formats, or turned on its side. */
+  pasteSpecial: (sheet: number, r: Range, kind: string, transpose: boolean) => {
+    if (!clip) throw new Error("Copy some cells in this workbook first: Paste special works on cells copied here.");
+    const x = m();
+    x.setSelectedSheet(sheet);
+    x.setSelectedCell(r.r0 + 1, r.c0 + 1);
+    x.pasteSpecial(clip.sheet, clip.range, clip.data, kind, transpose, area(sheet, r));
+    const h = clip.range[2] - clip.range[0];
+    const wd = clip.range[3] - clip.range[1];
+    return { r0: r.r0, c0: r.c0, r1: r.r0 + (transpose ? wd : h), c1: r.c0 + (transpose ? h : wd) };
+  },
   fill: (sheet: number, r: Range, direction: string) => {
     if (direction === "down") m().autoFillRows(area(sheet, { ...r, r1: r.r0 }), r.r1 + 1);
     else m().autoFillColumns(area(sheet, { ...r, c1: r.c0 }), r.c1 + 1);
