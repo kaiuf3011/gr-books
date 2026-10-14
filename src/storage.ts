@@ -9,13 +9,24 @@ const DB = "gr-sheet";
 const STORE = "backup";
 const KEY = "current";
 
-function open(): Promise<IDBDatabase> {
+function openAt(version?: number): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    const req = version ? indexedDB.open(DB, version) : indexedDB.open(DB);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);
+    };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+/** Opens the database; if another version of the program left one here without the store, the store is added. */
+async function open(): Promise<IDBDatabase> {
+  const db = await openAt();
+  if (db.objectStoreNames.contains(STORE)) return db;
+  const next = db.version + 1;
+  db.close();
+  return openAt(next);
 }
 
 async function run<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {

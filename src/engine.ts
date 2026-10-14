@@ -1,4 +1,6 @@
 // The page's side of the calculation engine: every call is sent to a Web Worker, which holds the workbook.
+import type { ChartDef, ChartKind, SeriesData } from "./chartdraw";
+import type { PivotLayout } from "./pivot";
 import type { Range } from "./refs";
 
 export interface Look {
@@ -115,10 +117,41 @@ export class Engine {
   edge = (sheet: number, row: number, col: number, dr: number, dc: number) => this.call<Cell2>("edge", sheet, row, col, dr, dc);
   region = (sheet: number, row: number, col: number) => this.call<Range | null>("region", sheet, row, col);
   freeze = (sheet: number, rows: number, cols: number) => this.call<void>("freeze", sheet, rows, cols);
+  charts = (sheet: number) => this.call<{ def: ChartDef; data: SeriesData[] }[]>("charts", sheet);
+  chartData = (sheet: number, def: ChartDef) => this.call<SeriesData[]>("chartData", sheet, def);
+  makeChart = (sheet: number, r: Range, kind: ChartKind) => this.call<number>("makeChart", sheet, r, kind);
+  saveChart = (sheet: number, index: number, def: ChartDef) => this.call<void>("saveChart", sheet, index, def);
+  removeChart = (sheet: number, index: number) => this.call<void>("removeChart", sheet, index);
+  tables = (sheet: number) => this.call<TableInfo[]>("tables", sheet);
+  makeTable = (sheet: number, r: Range) => this.call<string>("makeTable", sheet, r);
+  removeTable = (name: string) => this.call<void>("removeTable", name);
+  tableOptions = (name: string, newName: string, style: string, rowStripes: boolean, columnStripes: boolean, firstColumn: boolean, lastColumn: boolean, filterButtons: boolean) =>
+    this.call<void>("tableOptions", name, newName, style, rowStripes, columnStripes, firstColumn, lastColumn, filterButtons);
+  pivots = (sheet: number) => this.call<PivotInfo[]>("pivots", sheet);
+  fields = (sheet: number, r: Range) => this.call<string[]>("fields", sheet, r);
+  makePivot = (sheet: number, r: Range, layout: PivotLayout) => this.call<number>("makePivot", sheet, r, layout);
+  refreshPivots = (sheet: number) => this.call<number>("refreshPivots", sheet);
   frozen = (sheet: number) => this.call<{ rows: number; cols: number }>("frozen", sheet);
 }
 
 export interface Cell2 {
   row: number;
   col: number;
+}
+
+export interface TableInfo {
+  name: string;
+  reference: string;
+  styleInfo: { name: string | null; showRowStripes: boolean; showColumnStripes: boolean; showFirstColumn: boolean; showLastColumn: boolean };
+  filterButtons: boolean;
+}
+
+export interface PivotInfo {
+  name: string;
+  source: string;
+  definition: string;
+  row: number;
+  column: number;
+  rows: number;
+  columns: number;
 }

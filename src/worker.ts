@@ -4,6 +4,7 @@ import init, { Model } from "./engine-wasm/wasm.js";
 import wasmUrl from "./engine-wasm/wasm_bg.wasm?url";
 import { decode, guessSeparator, parse, stringify } from "./csv";
 import type { Block, Kind, Look, Opened, SheetInfo } from "./engine";
+import { makeObjectOps } from "./objects";
 import type { Range } from "./refs";
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
@@ -344,6 +345,8 @@ const ops: Record<string, (...a: never[]) => unknown> = {
     return { r0, c0, r1, c1 };
   },
 };
+
+Object.assign(ops, makeObjectOps(m, () => sheetsOf().map((s) => s.name)));
 
 ctx.onmessage = async (e: MessageEvent<{ id: number; op: string; args: unknown[] }>) => {
   const { id, op, args } = e.data;

@@ -140,3 +140,64 @@ test("it is an installable app: manifest, icons, file handlers, offline copy", a
   await goTo(page, "A1");
   await expect(page.locator("#formula")).toHaveValue("=2+2");
 });
+
+test("a chart, a table and a pivot table are made from cells, edited and undone", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "Region\tQ1\tQ2\nNorth\t10\t20\nSouth\t5\t7\nEast\t8\t12\nWest\t14\t9");
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await goTo(page, "A1:C5");
+  await expect(page.locator("#summary")).toContainText("Sum 85");
+  await page.locator('[data-tab="insert"]').click();
+
+  // chart: made, drawn (the canvas changes), edited by its dialog, deleted with the key, brought back by undo
+  const before = await page.locator("canvas.grid-canvas").evaluate((c) => (c as HTMLCanvasElement).toDataURL().length);
+  await page.locator("#s-chart").click();
+  await page.getByRole("menuitem", { name: "Column" }).click();
+  await expect(page.locator("#status")).toContainText("Chart added");
+  await expect.poll(() => page.locator("canvas.grid-canvas").evaluate((c) => (c as HTMLCanvasElement).toDataURL().length)).not.toBe(before);
+  await page.locator(".grid-scroller").dblclick({ position: { x: 54 + 90 * 5 + 100, y: 26 + 22 * 4 } });
+  await page.locator("dialog.form input[type=text]").first().fill("Sales");
+  await page.getByRole("button", { name: "Apply" }).click();
+  await expect(page.locator("#status")).toContainText("Chart updated");
+  await page.keyboard.press("Delete");
+  await expect(page.locator("#status")).toContainText("Chart deleted");
+  await page.keyboard.press("Control+z");
+  await expect(page.locator("#status")).toContainText("Undone");
+
+  // table
+  await goTo(page, "A1:C5");
+  await page.locator("#s-table").click();
+  await expect(page.locator("#status")).toContainText("Table made");
+  await page.locator("#s-table").click();
+  await expect(page.locator("#status")).toContainText("already in a table");
+
+  // pivot table on a new sheet
+  await page.locator("#s-pivot").click();
+  await page.getByRole("button", { name: "Make pivot table" }).click();
+  await expect(page.locator("#status")).toContainText("Pivot table made");
+  await expect(page.locator(".tabs button, #tabs button").filter({ hasText: "Pivot1" }).first()).toBeVisible();
+  await goTo(page, "B6");
+  await expect(page.locator("#formula")).toHaveValue("37");
+  expect(problems).toEqual([]);
+});
+
+test("unsaved work is offered back after the page is reloaded", async ({ page }) => {
+  await start(page);
+  await cell(page, 0, 0);
+  await page.keyboard.type("keep me");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#docname")).toHaveClass(/dirty/);
+  await page.waitForTimeout(2500);
+  await page.evaluate(() => (window.onbeforeunload = null));
+  page.on("dialog", (d) => void d.accept());
+  await page.reload();
+  await page.getByRole("button", { name: "Restore it" }).click();
+  await goTo(page, "A1");
+  await expect(page.locator("#formula")).toHaveValue("keep me");
+});

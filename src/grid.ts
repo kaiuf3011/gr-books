@@ -1,7 +1,8 @@
 // The grid: draws only the cells in view on a canvas, so a million rows scroll smoothly. Native scrollbars come
 // from a scroller element whose content has the full size of the sheet.
-import type { Block, Engine, Kind, Look } from "./engine";
-import { type Cell, type Range, MAX_COLS, MAX_ROWS, clamp, colName, normalize } from "./refs";
+import { type ChartDef, type ChartColors, type SeriesData, drawChart } from "./chartdraw";
+import type { Block, Engine, Kind, Look, TableInfo } from "./engine";
+import { type Cell, type Range, MAX_COLS, MAX_ROWS, clamp, colName, normalize, parseRange } from "./refs";
 
 export const HEADER_W = 54;
 export const HEADER_H = 26;
@@ -9,6 +10,14 @@ export const ROW_H = 22;
 const DEFAULT_W = 90;
 const LOADED_COLS = 512;
 const PAD = 5;
+const EMU = 9525;
+const MIN_CHART = 80;
+const TABLE_BLUE = "#4472c4";
+
+export interface PlacedChart {
+  def: ChartDef;
+  data: SeriesData[];
+}
 
 interface Palette {
   bg: string;
@@ -35,6 +44,12 @@ export interface GridEvents {
   error(message: string): void;
   columnResized(c0: number, c1: number, width: number): void;
   contextMenu(x: number, y: number): void;
+  /** A chart was selected (or none: null). */
+  chartSelected(index: number | null): void;
+  /** A chart was moved or resized by hand. */
+  chartMoved(index: number, def: ChartDef): void;
+  chartMenu(index: number, x: number, y: number): void;
+  chartOpen(index: number): void;
 }
 
 export class Grid {
@@ -63,6 +78,10 @@ export class Grid {
   private marker: Range | null = null;
   /** The cells found by Find, drawn with a tint. */
   private found = new Set<number>();
+  private charts: PlacedChart[] = [];
+  private tableRects: { r: Range; name: string }[] = [];
+  private chartSel: number | null = null;
+  private drag: { index: number; mode: "move" | "size"; x: number; y: number; def: ChartDef; moved: boolean } | null = null;
   locked = false;
   /** Another input that edits the same text (the formula bar); moving focus to it keeps the edit. */
   linked: HTMLElement | null = null;
@@ -98,6 +117,12 @@ export class Grid {
     this.scroller.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       const h = this.hit(e);
+      const ci = this.chartAt(e);
+      if (ci !== null) {
+        this.selectChart(ci);
+        this.events.chartMenu(ci, e.clientX, e.clientY);
+        return;
+      }
       if (h?.cell && !this.inSelection(h.cell)) this.select(h.cell);
       this.events.contextMenu(e.clientX, e.clientY);
     });
@@ -267,6 +292,92 @@ export class Grid {
     return Math.max(1, Math.floor(this.view().h / ROW_H) - 1);
   }
 
+  // ----- charts and tables -----
+
+  setObjects(charts: PlacedChart[], tables: TableInfo[]): void {
+    this.charts = charts;
+    this.tableRects = tables.flatMap((t) => {
+      const r = parseRange(t.reference.includes("!") ? t.reference.split("!").pop()! : t.reference);
+      return r ? [{ r, name: t.name }] : [];
+    });
+    if (this.chartSel !== null && this.chartSel >= charts.length) this.selectChart(null);
+    this.redraw();
+  }
+
+  get chartIndex(): number | null {
+    return this.chartSel;
+  }
+
+  selectChart(index: number | null): void {
+    if (this.chartSel === index) return;
+    this.chartSel = index;
+    this.events.chartSelected(index);
+    this.redraw();
+  }
+
+  /** The chart's place in the sheet, in pixels from the top left of cell A1. */
+  private chartBox(d: ChartDef) {
+    const x0 = this.starts[clamp(d.fromCol, 0, MAX_COLS - 1)] + d.fromColOff / EMU;
+    const y0 = d.fromRow * ROW_H + d.fromRowOff / EMU;
+    const x1 = this.starts[clamp(d.toCol, 0, MAX_COLS - 1)] + d.toColOff / EMU;
+    const y1 = d.toRow * ROW_H + d.toRowOff / EMU;
+    return { x: x0, y: y0, w: Math.max(MIN_CHART, x1 - x0), h: Math.max(MIN_CHART, y1 - y0) };
+  }
+
+  /** Puts a chart at a place given in pixels (from the top left of cell A1). */
+  private place(d: ChartDef, x: number, y: number, w: number, h: number): ChartDef {
+    const at = (px: number) => {
+      const c = this.colAt(Math.max(0, px));
+      return { c, off: Math.round((Math.max(0, px) - this.starts[c]) * EMU) };
+    };
+    const row = (py: number) => ({ r: Math.max(0, Math.floor(py / ROW_H)), off: Math.round((Math.max(0, py) % ROW_H) * EMU) });
+    const a = at(x);
+    const b = at(x + w);
+    const c = row(y);
+    const e = row(y + h);
+    return { ...d, fromCol: a.c, fromColOff: a.off, toCol: b.c, toColOff: b.off, fromRow: c.r, fromRowOff: c.off, toRow: e.r, toRowOff: e.off };
+  }
+
+  /** The chart under a point of the page, the top one first. */
+  private chartAt(e: { clientX: number; clientY: number }): number | null {
+    const rect = this.scroller.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    if (px < HEADER_W || py < HEADER_H) return null;
+    const v = this.view();
+    const x = px - HEADER_W + v.x;
+    const y = py - HEADER_H + v.y;
+    for (let i = this.charts.length - 1; i >= 0; i--) {
+      const b = this.chartBox(this.charts[i].def);
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return i;
+    }
+    return null;
+  }
+
+  private tableAt(r: number, c: number) {
+    for (const t of this.tableRects) if (r >= t.r.r0 && r <= t.r.r1 && c >= t.r.c0 && c <= t.r.c1) return t;
+    return undefined;
+  }
+
+  private paintCharts(v: { x: number; y: number }): void {
+    const { ctx, pal: p } = this;
+    const colors: ChartColors = { bg: p.bg, text: p.text, grid: p.grid, accent: p.accent };
+    this.charts.forEach((ch, i) => {
+      const b = this.chartBox(ch.def);
+      const x = HEADER_W + b.x - v.x;
+      const y = HEADER_H + b.y - v.y;
+      if (x > this.width || y > this.height || x + b.w < HEADER_W || y + b.h < HEADER_H) return;
+      drawChart(ctx, ch.def, ch.data, x, y, b.w, b.h, colors);
+      if (i === this.chartSel) {
+        ctx.strokeStyle = p.accent;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x, y, b.w, b.h);
+        ctx.fillStyle = p.accent;
+        ctx.fillRect(x + b.w - 6, y + b.h - 6, 10, 10);
+      }
+    });
+  }
+
   /** The cell under a point of the page, and what part of the grid it is. */
   private hit(e: { clientX: number; clientY: number }) {
     const rect = this.scroller.getBoundingClientRect();
@@ -295,6 +406,20 @@ export class Grid {
     if (this.editing) this.commit();
     this.focus();
     e.preventDefault();
+    const ci = h.header ? null : this.chartAt(e);
+    if (ci !== null) {
+      this.selectChart(ci);
+      const d = this.charts[ci].def;
+      const b = this.chartBox(d);
+      const rect = this.scroller.getBoundingClientRect();
+      const x = e.clientX - rect.left - HEADER_W + this.scroller.scrollLeft;
+      const y = e.clientY - rect.top - HEADER_H + this.scroller.scrollTop;
+      const corner = x >= b.x + b.w - 12 && y >= b.y + b.h - 12;
+      this.drag = { index: ci, mode: corner ? "size" : "move", x: e.clientX, y: e.clientY, def: d, moved: false };
+      this.scroller.setPointerCapture(e.pointerId);
+      return;
+    }
+    this.selectChart(null);
     if (h.edge !== null && e.detail < 2) {
       const sel = this.range;
       const whole = sel.r0 === 0 && sel.r1 >= MAX_ROWS - 1 && h.edge >= sel.c0 && h.edge <= sel.c1;
@@ -317,6 +442,18 @@ export class Grid {
   }
 
   private onMove(e: PointerEvent): void {
+    if (this.drag) {
+      const d = this.drag;
+      const dx = e.clientX - d.x;
+      const dy = e.clientY - d.y;
+      if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      d.moved = true;
+      const b = this.chartBox(d.def);
+      const next = d.mode === "move" ? this.place(d.def, b.x + dx, b.y + dy, b.w, b.h) : this.place(d.def, b.x, b.y, Math.max(MIN_CHART, b.w + dx), Math.max(MIN_CHART, b.h + dy));
+      this.charts[d.index] = { ...this.charts[d.index], def: next };
+      this.redraw();
+      return;
+    }
     if (this.resizing) {
       const r = this.resizing;
       this.setColumnWidth(r.first, r.last, clamp(Math.round(r.startW + e.clientX - r.startX), 12, 800));
@@ -329,6 +466,12 @@ export class Grid {
   }
 
   private onUp(): void {
+    if (this.drag) {
+      const d = this.drag;
+      this.drag = null;
+      if (d.moved) this.events.chartMoved(d.index, this.charts[d.index].def);
+      return;
+    }
     if (this.resizing) {
       const r = this.resizing;
       this.resizing = null;
@@ -340,6 +483,11 @@ export class Grid {
   private onDouble(e: MouseEvent): void {
     const h = this.hit(e);
     if (!h || this.locked) return;
+    const ci = h.header ? null : this.chartAt(e);
+    if (ci !== null) {
+      this.events.chartOpen(ci);
+      return;
+    }
     if (h.edge !== null) {
       this.events.columnResized(h.edge, h.edge, this.fitWidth(h.edge));
       this.setColumnWidth(h.edge, h.edge, this.fitWidth(h.edge));
@@ -509,6 +657,7 @@ export class Grid {
     const b = this.block && this.block.sheet === this.sheet ? this.block : null;
     if (b) this.paintCells(b, r0, r1, c0, c1, v);
     this.paintSelection(v);
+    this.paintCharts(v);
     ctx.restore();
     this.paintHeaders(r0, r1, c0, c1, v);
   }
@@ -526,6 +675,13 @@ export class Grid {
       for (let c = cl; c <= ch; c++) {
         const look = this.look(b, r, c);
         const x = this.colX(c, v.x);
+        const t = look?.fill ? undefined : this.tableAt(r, c);
+        if (t) {
+          if (r === t.r.r0) ctx.fillStyle = TABLE_BLUE;
+          else if ((r - t.r.r0) % 2 === 1) ctx.fillStyle = "rgba(68, 114, 196, 0.16)";
+          else ctx.fillStyle = "rgba(68, 114, 196, 0.04)";
+          ctx.fillRect(x, y, this.widths[c], ROW_H);
+        }
         if (look?.fill) {
           ctx.fillStyle = look.fill;
           ctx.fillRect(x, y, this.widths[c], ROW_H);
@@ -573,7 +729,10 @@ export class Grid {
         const x = this.colX(c, v.x);
         const cw = this.widths[c];
         ctx.font = `${look?.i ? "italic " : ""}${look?.b ? "bold " : ""}${Math.max(6, look?.sz ?? 12)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-        ctx.fillStyle = kind === 4 ? p.error : look?.color || p.text;
+        const tbl = this.tableAt(r, c);
+        const inHeader = tbl !== undefined && r === tbl.r.r0 && !look?.fill;
+        if (inHeader) ctx.font = ctx.font.replace(/^(italic )?(bold )?/, "$1bold ");
+        ctx.fillStyle = kind === 4 ? p.error : inHeader && !look?.color ? "#ffffff" : look?.color || p.text;
         const side = look?.h === "left" || look?.h === "right" || look?.h === "center" ? look.h : kind === 1 ? "right" : kind === 3 || kind === 4 ? "center" : "left";
         const tw = ctx.measureText(t).width;
         const fits = tw <= cw - 2 * PAD;

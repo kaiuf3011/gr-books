@@ -405,3 +405,18 @@ kbd {
     display: none;
   }
 }
+
+dialog.form {
+  min-width: min(420px, 92vw);
+}
+.form-row {
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.form-row.check {
+  grid-template-columns: auto 1fr;
+  justify-content: start;
+}

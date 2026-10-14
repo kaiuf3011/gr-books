@@ -1,7 +1,9 @@
 import "./style.css";
-import { ask, askText, info, showMenu } from "./dialog";
-import { Engine, type Look, type SheetInfo } from "./engine";
+import type { ChartDef, ChartKind } from "./chartdraw";
+import { ask, askText, form, info, showMenu } from "./dialog";
+import { Engine, type Look, type SheetInfo, type TableInfo } from "./engine";
 import { Grid } from "./grid";
+import { AGGREGATES, type Aggregate } from "./pivot";
 import { setupPwa } from "./pwa";
 import { type Cell, type Range, MAX_COLS, MAX_ROWS, cellName, clamp, parseCell, parseRange, rangeName } from "./refs";
 import { FORMAT_KEYS, isMac, mod, shortcutList } from "./shortcuts";
@@ -136,6 +138,7 @@ async function showSheet(i: number): Promise<void> {
   active = i;
   renderTabs();
   await grid.setSheet(i);
+  void refreshObjects();
 }
 
 /** A new workbook has been loaded into the engine: show it. */
@@ -145,6 +148,7 @@ async function show(opened: { sheets: SheetInfo[]; note: string }, d: Doc): Prom
   active = Math.max(0, sheets.findIndex((s) => !s.hidden));
   renderTabs();
   await grid.setSheet(active);
+  void refreshObjects();
   setDirty(d.dirty);
   if (!d.dirty) refreshTitle();
   if (opened.note) say(`Opened ${d.name}. ${opened.note}`);
@@ -319,6 +323,7 @@ async function changed(): Promise<void> {
   grid.invalidate();
   void refreshBar();
   void refreshSummary();
+  void refreshObjects();
 }
 
 async function run(f: () => Promise<unknown>, doneMessage?: string): Promise<void> {
@@ -452,6 +457,7 @@ async function undoRedo(kind: "undo" | "redo"): Promise<void> {
     grid.invalidate();
     setDirty(true);
     void refreshBar();
+    void refreshObjects();
     $<HTMLButtonElement>("e-undo").disabled = !h.undo;
     $<HTMLButtonElement>("e-redo").disabled = !h.redo;
     say(kind === "undo" ? "Undone." : "Redone.");
@@ -821,9 +827,11 @@ async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void>
       return act(() => grid.select({ row: grid.anchor.row - grid.pageRows(), col: grid.anchor.col }, e.shiftKey));
     case "Delete":
     case "Backspace":
+      if (grid.chartIndex !== null) return act(() => deleteChart(grid.chartIndex!));
       return act(clearCells);
     case "Escape":
       return act(() => {
+        grid.selectChart(null);
         grid.setMarker(null);
         clipCut = null;
       });
@@ -853,6 +861,7 @@ async function refreshNameBox(): Promise<void> {
 
 function contextMenu(x: number, y: number): void {
   const r = sel();
+  const table = tableAtCursor();
   const rows = wholeRows(r);
   const cols = wholeColumns(r);
   showMenu(x, y, [
@@ -869,7 +878,197 @@ function contextMenu(x: number, y: number): void {
     { separator: true },
     { label: "Sort A to Z", run: () => void sort(true) },
     { label: "Sort Z to A", run: () => void sort(false) },
+    ...(table
+      ? [{ separator: true }, { label: `Table options (${table.name})…`, run: () => void tableOptions(table) }, { label: "Convert table to plain cells", run: () => void removeTable(table) }]
+      : []),
   ]);
+}
+
+// ----- charts, tables and pivot tables -----
+
+let tables: TableInfo[] = [];
+
+async function refreshObjects(): Promise<void> {
+  const sheet = active;
+  try {
+    const [charts, t] = await Promise.all([engine.charts(sheet), engine.tables(sheet)]);
+    if (sheet !== active) return;
+    tables = t;
+    grid.setObjects(charts, t);
+  } catch (e) {
+    say(message(e), true);
+  }
+}
+
+function tableAtCursor(): TableInfo | undefined {
+  const { row, col } = grid.anchor;
+  return tables.find((t) => {
+    const r = parseRange(t.reference.includes("!") ? t.reference.split("!").pop()! : t.reference);
+    return r && row >= r.r0 && row <= r.r1 && col >= r.c0 && col <= r.c1;
+  });
+}
+
+/** The cells to build a chart, table or pivot table from: the selection, or the block of data around the cell. */
+async function dataBlock(): Promise<Range> {
+  const r = sel();
+  const { row, col } = grid.anchor;
+  let block: Range | null = r.r0 === r.r1 && r.c0 === r.c1 ? await engine.region(active, row, col) : r;
+  if (!block) throw new Error("Select some cells with data in them first.");
+  if (wholeColumns(block)) {
+    const e = await engine.extent(active);
+    block = { ...block, r1: Math.max(block.r0, e.rows - 1) };
+  }
+  return block;
+}
+
+const CHART_KINDS: [ChartKind, string][] = [
+  ["column", "Column"],
+  ["bar", "Bar"],
+  ["line", "Line"],
+  ["area", "Area"],
+  ["pie", "Pie"],
+  ["doughnut", "Doughnut"],
+  ["scatter", "Scatter (X and Y)"],
+];
+
+function chartMenu(): void {
+  const b = $("s-chart").getBoundingClientRect();
+  showMenu(b.left, b.bottom, CHART_KINDS.map(([kind, label]) => ({ label, run: () => void makeChart(kind) })), "Chart type");
+}
+
+async function makeChart(kind: ChartKind): Promise<void> {
+  let index = -1;
+  await run(async () => {
+    const block = await dataBlock();
+    index = await engine.makeChart(active, block, kind);
+  }, "Chart added next to your data. Drag it to move it, drag its corner to resize it, double-click to edit it.");
+  if (index >= 0) {
+    await refreshObjects();
+    grid.selectChart(index);
+  }
+}
+
+async function deleteChart(index: number): Promise<void> {
+  grid.selectChart(null);
+  await run(() => engine.removeChart(active, index), "Chart deleted. Undo brings it back.");
+  await refreshObjects();
+}
+
+async function editChart(index: number): Promise<void> {
+  const list = await engine.charts(active);
+  const def = list[index]?.def;
+  if (!def) return;
+  const values = await form("Chart", [], [
+    { key: "kind", label: "Type", type: "select", value: def.kind, options: CHART_KINDS },
+    { key: "title", label: "Title", type: "text", value: def.title },
+    { key: "xTitle", label: "Horizontal axis title", type: "text", value: def.xTitle },
+    { key: "yTitle", label: "Vertical axis title", type: "text", value: def.yTitle },
+    { key: "grouping", label: "Stacking", type: "select", value: def.grouping, options: [["standard", "None"], ["stacked", "Stacked"], ["percent", "Stacked to 100%"]] },
+    { key: "legend", label: "Legend", type: "select", value: def.legend, options: [["none", "None"], ["right", "Right"], ["left", "Left"], ["top", "Top"], ["bottom", "Bottom"]] },
+    { key: "dataLabels", label: "Show the numbers on the chart", type: "check", value: def.dataLabels },
+  ], "Apply");
+  if (!values) return;
+  const next: ChartDef = {
+    ...def,
+    kind: values.kind as ChartKind,
+    title: String(values.title),
+    xTitle: String(values.xTitle),
+    yTitle: String(values.yTitle),
+    grouping: values.grouping as ChartDef["grouping"],
+    legend: values.legend as ChartDef["legend"],
+    dataLabels: values.dataLabels === true,
+  };
+  await run(() => engine.saveChart(active, index, next), "Chart updated.");
+  await refreshObjects();
+}
+
+async function makeTable(): Promise<void> {
+  await run(async () => {
+    const block = await dataBlock();
+    if (block.r1 <= block.r0) throw new Error("A table needs a row of headings and at least one row of data below it.");
+    if (tableAtCursor()) throw new Error("These cells are already in a table.");
+    await engine.makeTable(active, block);
+  }, "Table made. The first row holds the headings. Right-click a cell of the table for its options.");
+  await refreshObjects();
+}
+
+const TABLE_STYLES: [string, string][] = [
+  ["TableStyleMedium2", "Blue"],
+  ["TableStyleMedium3", "Orange"],
+  ["TableStyleMedium4", "Grey"],
+  ["TableStyleMedium7", "Green"],
+  ["TableStyleLight1", "Light"],
+];
+
+async function tableOptions(t: TableInfo): Promise<void> {
+  const s = t.styleInfo;
+  const v = await form(`Table ${t.name}`, ["The colours drawn on screen are always blue; the style you pick is saved in the file for other programs."], [
+    { key: "name", label: "Name", type: "text", value: t.name },
+    { key: "style", label: "Style", type: "select", value: s.name ?? "TableStyleMedium2", options: TABLE_STYLES },
+    { key: "rows", label: "Banded rows", type: "check", value: s.showRowStripes },
+    { key: "cols", label: "Banded columns", type: "check", value: s.showColumnStripes },
+    { key: "first", label: "First column", type: "check", value: s.showFirstColumn },
+    { key: "last", label: "Last column", type: "check", value: s.showLastColumn },
+    { key: "filter", label: "Filter buttons on the headings", type: "check", value: t.filterButtons },
+  ], "Apply");
+  if (!v) return;
+  await run(() => engine.tableOptions(t.name, String(v.name), String(v.style), v.rows === true, v.cols === true, v.first === true, v.last === true, v.filter === true), "Table updated.");
+  await refreshObjects();
+}
+
+async function removeTable(t: TableInfo): Promise<void> {
+  await run(() => engine.removeTable(t.name), `${t.name} is now plain cells again. Undo brings it back.`);
+  await refreshObjects();
+}
+
+async function makePivot(): Promise<void> {
+  let block: Range;
+  try {
+    block = await dataBlock();
+    if (block.r1 <= block.r0) throw new Error("A pivot table needs a row of headings and at least one row of data below it.");
+  } catch (e) {
+    say(message(e), true);
+    return;
+  }
+  const names = await engine.fields(active, block);
+  const fields: [string, string][] = names.map((n, i) => [String(i), n]);
+  const none: [string, string][] = [["-1", "(none)"], ...fields];
+  const v = await form("Pivot table", [`From ${rangeName(block)}. The result goes on a new sheet.`], [
+    { key: "row", label: "Rows", type: "select", value: "0", options: fields },
+    { key: "row2", label: "Then by", type: "select", value: "-1", options: none },
+    { key: "col", label: "Columns", type: "select", value: "-1", options: none },
+    { key: "value", label: "Values", type: "select", value: String(Math.min(1, names.length - 1)), options: fields },
+    { key: "agg", label: "Summarise by", type: "select", value: "sum", options: AGGREGATES },
+    { key: "totals", label: "Totals", type: "check", value: true },
+  ], "Make pivot table");
+  if (!v) return;
+  const n = (x: string | boolean) => Number(x);
+  const layout = {
+    rows: [n(v.row), n(v.row2)].filter((x) => x >= 0),
+    cols: [n(v.col)].filter((x) => x >= 0),
+    value: n(v.value),
+    aggregate: v.agg as Aggregate,
+    totals: v.totals === true,
+  };
+  if (grid.isEditing) grid.commit();
+  try {
+    const at = await engine.makePivot(active, block, layout);
+    sheets = await engine.sheets();
+    setDirty(true);
+    await showSheet(at);
+    say("Pivot table made on a new sheet. If you change the source cells, use Data ▸ Refresh pivot tables.");
+  } catch (e) {
+    say(message(e), true);
+  }
+}
+
+async function refreshPivots(): Promise<void> {
+  let count = 0;
+  await run(async () => {
+    count = await engine.refreshPivots(active);
+    if (!count) throw new Error("There is no pivot table on this sheet. Switch to the sheet that holds one.");
+  });
+  if (count) say(`Calculated ${count} pivot table${count === 1 ? "" : "s"} again.`);
 }
 
 // ----- start -----
@@ -888,6 +1087,7 @@ function setup(): void {
     changed() {
       setDirty(true);
       void refreshBar();
+      void refreshObjects();
     },
     editing(on) {
       if (on) $<HTMLInputElement>("formula").value = grid.editText;
@@ -899,6 +1099,19 @@ function setup(): void {
       void engine.setWidth(active, c0, c1, width).then(() => setDirty(true));
     },
     contextMenu,
+    chartSelected() {},
+    chartMoved(index, def) {
+      void run(() => engine.saveChart(active, index, def));
+    },
+    chartMenu(index, x, y) {
+      showMenu(x, y, [
+        { label: "Edit chart…", run: () => void editChart(index) },
+        { label: "Delete chart", hint: "⌫", run: () => void deleteChart(index) },
+      ], "Chart");
+    },
+    chartOpen(index) {
+      void editChart(index);
+    },
   });
   grid.linked = $("formula");
   const editor = grid.editor;
@@ -953,6 +1166,10 @@ function setup(): void {
   click("s-delcol", () => insertRemove("remove", "col"));
   click("s-fillv", () => fill("down"));
   click("s-fillh", () => fill("right"));
+  click("s-chart", () => chartMenu());
+  click("s-table", makeTable);
+  click("s-pivot", makePivot);
+  click("d-pivot", refreshPivots);
   click("s-date", () => setNow("date"));
   click("s-time", () => setNow("time"));
   click("d-sortaz", () => sort(true));
@@ -1036,10 +1253,16 @@ function setup(): void {
   // files opened from Finder or the Dock
   window.launchQueue?.setConsumer(async (params) => {
     const h = params.files[0];
-    if (h) await openFile(await h.getFile(), h);
+    if (h) {
+      launchedWithFile = true;
+      await openFile(await h.getFile(), h);
+    }
   });
   setupPwa($("badge"), $<HTMLButtonElement>("b-install"), say);
 }
+
+/** The page was started by opening a file from Finder: that file is shown, not the backup. */
+let launchedWithFile = false;
 
 async function start(): Promise<void> {
   setup();
@@ -1059,7 +1282,7 @@ async function start(): Promise<void> {
   if (params.has("open")) void pickAndOpen();
   try {
     const saved = await loadBackup();
-    if (saved && !window.launchQueue) {
+    if (saved && !launchedWithFile) {
       const when = new Date(saved.savedAt).toLocaleString();
       const r = await ask("Unsaved work was found", [`“${saved.name}” was open and had changes that were not saved (backed up ${when}). Restore it?`], [
         { label: "Discard it", value: "no" },

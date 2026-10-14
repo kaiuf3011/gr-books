@@ -38,11 +38,17 @@ A spreadsheet that runs entirely in your browser and installs like an app. No se
 - **Safe:** an unsaved-changes warning on close, and a backup of the open workbook in the browser (restored after a crash or a closed tab).
 - **Works offline** after the first visit (a service worker keeps the whole app on the device).
 
-What the engine keeps in a file that this screen does not yet show: charts, Excel tables, pivot tables, data validation, conditional formatting, merged cells, hidden rows, frozen panes and comments are kept when you open and save a file, but the grid does not draw or edit them yet (the engine supports them; see "Not built yet").
+What the engine keeps in a file that this screen does not yet show: data validation, conditional formatting, merged cells, hidden rows, frozen panes and comments are kept when you open and save a file, but the grid does not draw or edit them yet (the engine supports them; see "Not built yet").
+
+## Charts, tables and pivot tables
+
+- **Charts** (Insert ▸ Chart): column, bar, line, area, pie, doughnut and scatter, made from the selected cells (the first row is read as series names and the first column of text as labels). The chart is drawn on the grid and follows the cells. Drag it to move it, drag its corner to resize it, double-click it (or right-click ▸ Edit chart) for the title, axis titles, legend, stacking and number labels, press Delete to remove it. Saved in `.xlsx` as a native chart. Not editable on screen: the cell ranges of each series and their colours (the engine keeps them from a file).
+- **Tables** (Insert ▸ Table): the first row becomes the headings. Banded rows and a blue heading are drawn on screen; right-click a cell of the table for its name, style and options, or to turn it back into plain cells. Filter buttons are saved in the file but not drawn or used on screen.
+- **Pivot tables** (Insert ▸ Pivot table): choose the row field(s), an optional column field, the value field and how to summarise it (sum, count, average, min, max), with totals. The result is written to a new sheet as ordinary cells. A pivot table does not update by itself: use Data ▸ Refresh pivot tables on its sheet. You cannot yet change its layout after making it, filter it or drag fields; make a new one instead.
 
 ## Not built yet
 
-Drawing and editing of charts, tables, pivot tables, conditional formatting, data validation, merged cells, frozen panes, hidden rows and columns, row heights (every row is drawn 22 pixels tall), pictures, notes, hyperlinks, printing. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
+Conditional formatting, data validation, merged cells, frozen panes, hidden rows and columns, row heights (every row is drawn 22 pixels tall), pictures, notes, hyperlinks, printing. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
 
 ## Checked, and not checked
 
