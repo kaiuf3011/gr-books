@@ -17,7 +17,7 @@ const EMU = 9525;
 const MIN_CHART = 80;
 const TABLE_BLUE = "#4472c4";
 
-const GLYPHS: Record<string, string> = {
+export const GLYPHS: Record<string, string> = {
   ArrowUp: "↑",
   ArrowRight: "→",
   ArrowDown: "↓",
@@ -97,6 +97,8 @@ export interface GridEvents {
   chartOpen(index: number): void;
   /** The arrow of a list cell was pressed; (x, y) is the bottom left of the cell on the page. */
   openList(cell: Cell, x: number, y: number): void;
+  /** A filter button was pressed; (x, y) is the bottom left of the heading cell on the page. */
+  filterButton(col: number, x: number, y: number): void;
 }
 
 export class Grid {
@@ -138,6 +140,7 @@ export class Grid {
   private chartSel: number | null = null;
   private rules: { r: Range; v: Validation }[] = [];
   private validating = false;
+  private filter: { row: number; c0: number; c1: number; active: Set<number> } | null = null;
   private drag: { index: number; mode: "move" | "size"; x: number; y: number; def: ChartDef; moved: boolean } | null = null;
   locked = false;
   /** Another input that edits the same text (the formula bar); moving focus to it keeps the edit. */
@@ -486,6 +489,21 @@ export class Grid {
     this.redraw();
   }
 
+  /** Shows filter buttons on a heading row (null takes them away); `active` are the columns that are filtering. */
+  setFilter(f: { row: number; c0: number; c1: number; active: number[] } | null): void {
+    this.filter = f ? { row: f.row, c0: f.c0, c1: f.c1, active: new Set(f.active) } : null;
+    this.redraw();
+  }
+
+  /** Whether a point of the heading row is on a filter button, and which column's. */
+  private filterColAt(h: { cell: Cell; header: string | null }, e: { clientX: number }): number | null {
+    const f = this.filter;
+    if (!f || h.header || h.cell.row !== f.row || h.cell.col < f.c0 || h.cell.col > f.c1) return null;
+    const rect = this.scroller.getBoundingClientRect();
+    const x = this.sheetX(e.clientX - rect.left - HEADER_W, this.scroller.scrollLeft);
+    return x >= this.starts[h.cell.col + 1] - 20 ? h.cell.col : null;
+  }
+
   setValidations(list: Validation[]): void {
     this.rules = list.flatMap((v) => rects(v.range).map((r) => ({ r, v })));
     this.redraw();
@@ -631,6 +649,13 @@ export class Grid {
     if (this.editing) this.commit();
     this.focus();
     e.preventDefault();
+    const fcol = this.chartAt(e) === null ? this.filterColAt(h, e) : null;
+    if (fcol !== null) {
+      const v = this.view();
+      const rect = this.scroller.getBoundingClientRect();
+      this.events.filterButton(fcol, rect.left + this.colX(fcol, v.x), rect.top + this.rowEnd(h.cell.row, v.y));
+      return;
+    }
     if (!h.header && this.chartAt(e) === null && this.listArrow() && h.cell.row === this.anchor.row && h.cell.col === this.anchor.col) {
       const rect = this.scroller.getBoundingClientRect();
       const x = this.sheetX(e.clientX - rect.left - HEADER_W, this.scroller.scrollLeft);
@@ -1006,6 +1031,7 @@ export class Grid {
       const near = this.merges.filter((m) => m.r0 <= q.r1 && m.r1 >= q.r0 && m.c0 <= q.c1 && m.c1 >= q.c0);
       if (b && b.sheet === this.sheet) this.paintCells(b, q, v, near);
       this.paintMerges(near, v);
+      this.paintFilter(q, v);
       this.paintSelection(v);
       this.paintCharts(v, q.key);
       ctx.restore();
@@ -1218,6 +1244,31 @@ export class Grid {
       }
     }
     ctx.restore();
+  }
+
+  /** The buttons on the heading cells of a filter. */
+  private paintFilter(q: Pane, v: { x: number; y: number }): void {
+    const f = this.filter;
+    if (!f || f.row < q.r0 || f.row > q.r1) return;
+    const { ctx, pal: p } = this;
+    const y = this.rowY(f.row, v.y) + Math.max(1, (this.rowH(f.row) - 16) / 2);
+    for (let c = Math.max(q.c0, f.c0); c <= Math.min(q.c1, f.c1); c++) {
+      if (this.widths[c] < 24) continue;
+      const x = this.colEnd(c, v.x) - 18;
+      const on = f.active.has(c);
+      ctx.fillStyle = on ? p.accent : p.header;
+      ctx.fillRect(x, y, 16, 16);
+      ctx.strokeStyle = on ? p.accent : p.grid;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, 15, 15);
+      ctx.fillStyle = on ? "#ffffff" : p.text;
+      ctx.beginPath();
+      ctx.moveTo(x + 4, y + 6);
+      ctx.lineTo(x + 12, y + 6);
+      ctx.lineTo(x + 8, y + 11);
+      ctx.closePath();
+      ctx.fill();
+    }
   }
 
   private paintSelection(v: { x: number; y: number }): void {

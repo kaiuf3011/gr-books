@@ -24,6 +24,7 @@
           <button id="b-save" title="Save (⌘S)">Save</button>
           <button id="b-saveas" title="Save as a new .xlsx file (⇧⌘S)">Save as…</button>
           <button id="b-csv" title="Save this sheet as a .csv file">Save as CSV…</button>
+          <button id="b-print" title="Print, or save as a PDF (⌘P)">Print…</button>
         </div>
         <span class="grow"></span>
         <button id="b-install" hidden title="Install GR Sheet as an app on this computer">Install app</button>
@@ -92,6 +93,10 @@
       <div id="tab-data" class="toolbar ribbon-panel" role="tabpanel" aria-label="Data" hidden>
         <button id="d-sortaz" title="Sort the rows of your data by the column you are in, smallest first">Sort A→Z</button>
         <button id="d-sortza" title="Sort Z to A, largest first">Sort Z→A</button>
+        <span class="sep"></span>
+        <button id="d-filter" aria-pressed="false" title="Show filter buttons in the heading row (⇧⌘L)">Filter</button>
+        <button id="d-clearfilter" title="Show all the rows again, keeping the filter buttons">Clear filter</button>
+        <button id="d-reapply" title="Filter again after you changed the data">Reapply filter</button>
         <span class="sep"></span>
         <button id="d-find" title="Find (⌘F) and replace (⌃H)">Find &amp; replace</button>
         <button id="d-valid" title="Limit what can be typed into the selected cells, or give them a list to pick from">Data validation…</button>

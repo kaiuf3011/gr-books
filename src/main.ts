@@ -4,6 +4,8 @@ import { ask, askText, form, info, showMenu } from "./dialog";
 import { Engine, type Look, type SheetInfo, type TableInfo } from "./engine";
 import { Grid } from "./grid";
 import { ROW_SCALE } from "./layoutops";
+import { createFilterUi } from "./filterui";
+import { openPrint } from "./printing";
 import { createRulesUi } from "./rulesui";
 import { AGGREGATES, type Aggregate } from "./pivot";
 import { setupPwa } from "./pwa";
@@ -146,6 +148,7 @@ async function showSheet(i: number): Promise<void> {
 /** A new workbook has been loaded into the engine: show it. */
 async function show(opened: { sheets: SheetInfo[]; note: string }, d: Doc): Promise<void> {
   sheets = opened.sheets;
+  filters.reset();
   doc = d;
   active = Math.max(0, sheets.findIndex((s) => !s.hidden));
   renderTabs();
@@ -449,6 +452,11 @@ async function clearCells(): Promise<void> {
   await run(() => engine.clear(active, sel()));
 }
 
+function showPrint(): void {
+  if (grid.isEditing) grid.commit();
+  openPrint({ engine, sheets: () => sheets, active: () => active, selection: () => sel(), docName: () => doc.name, say: (m, error) => say(m, error) });
+}
+
 async function undoRedo(kind: "undo" | "redo"): Promise<void> {
   if (busy || grid.isEditing) return;
   try {
@@ -665,6 +673,7 @@ function onKey(e: KeyboardEvent): void {
     };
     if (key === "s") return handled(() => void save(e.shiftKey));
     if (key === "o") return handled(() => void pickAndOpen());
+    if (key === "p" && !e.shiftKey) return handled(showPrint);
     if (key === "n" && !e.shiftKey) return handled(() => void newBook());
     if (key === "/" || key === "?") return handled(showKeys);
     if (key === "f" && !e.shiftKey) return handled(() => openFind(false));
@@ -741,6 +750,7 @@ async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void>
     } else next = grid.step(from, dr, dc);
     grid.select(next, extend);
   };
+  if (m && e.shiftKey && !e.altKey && key === "l") return act(() => filters.toggle());
   if (e.ctrlKey && !e.metaKey && !e.altKey && (e.code === "Digit9" || e.code === "Digit0")) {
     return act(() => hide(e.code === "Digit9" ? "row" : "col", !e.shiftKey));
   }
@@ -901,6 +911,22 @@ function contextMenu(x: number, y: number): void {
   ]);
 }
 
+// ----- filters -----
+
+const filters = createFilterUi({
+  engine,
+  sheet: () => active,
+  run: (f, done) => run(f, done),
+  say: (m, error) => say(m, error),
+  dataBlock: () => dataBlock(),
+  show: (st) => {
+    grid.setFilter(st ? { row: st.range.r0, c0: st.range.c0, c1: st.range.c1, active: [...st.columns.keys()] } : null);
+    const b = document.getElementById("d-filter");
+    if (b) b.setAttribute("aria-pressed", String(st !== null));
+  },
+  focus: () => grid.focus(),
+});
+
 // ----- frozen panes, merged cells, row heights, hidden rows and columns -----
 
 async function freezePanes(kind: "row" | "col" | "at" | "none"): Promise<void> {
@@ -1037,6 +1063,7 @@ async function refreshObjects(): Promise<void> {
     for (const [r, h] of lay.heights) rows.set(r, h === 0 ? 0 : Math.max(2, Math.round(h * ROW_SCALE)));
     grid.setLayout(rows, lay.frozen, lay.merges);
     grid.setWidths(lay.widths);
+    filters.refresh();
     tables = t;
     grid.setObjects(charts, t);
     grid.setValidations(rules);
@@ -1261,6 +1288,9 @@ function setup(): void {
     chartOpen(index) {
       void editChart(index);
     },
+    filterButton(col, x, y) {
+      void filters.open(col, x, y);
+    },
     openList(cell, x, y) {
       void openList(cell.row, cell.col, x, y);
     },
@@ -1286,6 +1316,7 @@ function setup(): void {
   click("b-save", () => save(false));
   click("b-saveas", () => save(true));
   click("b-csv", saveCsv);
+  click("b-print", showPrint);
   click("b-keys", showKeys);
   click("e-undo", () => undoRedo("undo"));
   click("e-redo", () => undoRedo("redo"));
@@ -1322,6 +1353,9 @@ function setup(): void {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     rulesUi.menu(r.left, r.bottom);
   });
+  click("d-filter", () => filters.toggle());
+  click("d-clearfilter", () => filters.clear(false));
+  click("d-reapply", () => filters.reapply());
   click("d-valid", () => rulesUi.validationDialog(grid.ruleAt(grid.anchor.row, grid.anchor.col)));
   $("f-merge").addEventListener("click", (e) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();

@@ -1,0 +1,432 @@
+// Printing: the pages are built as ordinary HTML (so the browser prints them, or saves them as a PDF), and shown first in a preview.
+import type { Block, Engine, Kind, Look, SheetInfo } from "./engine";
+import { GLYPHS } from "./grid";
+import { ROW_SCALE } from "./layoutops";
+import {
+  type Geometry,
+  type Margins,
+  type PageSpec,
+  type PrintOptions,
+  type Paper,
+  type ScaleMode,
+  DEFAULT_PRINT,
+  PAPER_NAMES,
+  chooseScale,
+  geometry,
+  paginate,
+  totalOf,
+} from "./paging";
+import { type Range, colName, rangeName } from "./refs";
+
+const ROW_PX = 22;
+const HEAD_W = 40;
+const HEAD_H = 20;
+const MAX_CELLS = 250_000;
+const KEY = "gr-sheet-print";
+
+export interface PrintContext {
+  engine: Engine;
+  sheets(): SheetInfo[];
+  active(): number;
+  selection(): Range;
+  docName(): string;
+  say(message: string, error?: boolean): void;
+}
+
+/** What one sheet (or part of it) prints. */
+interface Job {
+  sheet: number;
+  name: string;
+  r0: number;
+  c0: number;
+  block: Block;
+  /** The rows and columns that show (hidden ones left out), as numbers of the sheet. */
+  rows: number[];
+  cols: number[];
+  rowH: number[];
+  colW: number[];
+  merges: Range[];
+  tables: Range[];
+}
+
+const loadOptions = (): PrintOptions => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<PrintOptions> | null;
+    return { ...DEFAULT_PRINT, ...(raw ?? {}), scope: "sheet" };
+  } catch {
+    return { ...DEFAULT_PRINT };
+  }
+};
+
+const saveOptions = (o: PrintOptions) => {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(o));
+  } catch {
+    /* the settings are only a convenience */
+  }
+};
+
+async function loadJob(ctx: PrintContext, sheet: number, wanted: Range | null): Promise<Job | null> {
+  const { engine } = ctx;
+  const ext = await engine.extent(sheet);
+  if (ext.rows === 0 || ext.cols === 0) return null;
+  const r: Range = wanted
+    ? { r0: wanted.r0, c0: wanted.c0, r1: Math.min(wanted.r1, ext.rows - 1), c1: Math.min(wanted.c1, ext.cols - 1) }
+    : { r0: 0, c0: 0, r1: ext.rows - 1, c1: ext.cols - 1 };
+  if (r.r1 < r.r0 || r.c1 < r.c0) return null;
+  if ((r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1) > MAX_CELLS) throw new Error(`There is too much to print at once on “${ctx.sheets()[sheet]?.name}” (more than ${MAX_CELLS.toLocaleString()} cells). Select the cells to print and choose “Selection”.`);
+  const [block, lay, tables] = await Promise.all([engine.window(sheet, r.r0, r.c0, r.r1, r.c1), engine.layout(sheet, r.c1 + 1), engine.tables(sheet)]);
+  const over = new Map(lay.heights);
+  const rows: number[] = [];
+  const rowH: number[] = [];
+  for (let i = r.r0; i <= r.r1; i++) {
+    const h = over.get(i);
+    if (h === 0) continue;
+    rows.push(i);
+    rowH.push(h === undefined ? ROW_PX : Math.max(2, Math.round(h * ROW_SCALE)));
+  }
+  const cols: number[] = [];
+  const colW: number[] = [];
+  for (let c = r.c0; c <= r.c1; c++) {
+    const w = lay.widths[c] ?? 90;
+    if (w === 0) continue;
+    cols.push(c);
+    colW.push(w);
+  }
+  const tableRects = tables.flatMap((t) => {
+    const m = /([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(t.reference);
+    if (!m) return [];
+    const col = (s: string) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+    return [{ r0: Number(m[2]) - 1, c0: col(m[1]), r1: Number(m[4]) - 1, c1: col(m[3]) }];
+  });
+  return { sheet, name: ctx.sheets()[sheet]?.name ?? "", r0: r.r0, c0: r.c0, block, rows, cols, rowH, colW, merges: lay.merges, tables: tableRects };
+}
+
+const EDGE_PX: Record<string, string> = { thin: "1px", hair: "1px", medium: "2px", thick: "3px", double: "3px" };
+
+function edgeCss(e: { s: string; c: string }): string {
+  if (!e.s) return "";
+  const kind = /dash/i.test(e.s) ? "dashed" : /dot/i.test(e.s) ? "dotted" : e.s === "double" ? "double" : "solid";
+  const w = Object.entries(EDGE_PX).find(([k]) => e.s.includes(k))?.[1] ?? "1px";
+  return `${w} ${kind} ${e.c || "#000000"}`;
+}
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** One cell as HTML. */
+function cellHtml(job: Job, o: PrintOptions, r: number, c: number, span: { rs: number; cs: number } | null): string {
+  const b = job.block;
+  const i = (r - b.r0) * (b.c1 - b.c0 + 1) + (c - b.c0);
+  const look: Look | undefined = b.looks[b.styles[i]];
+  const kind: Kind = b.kinds[i];
+  const deco = b.deco.find((d) => d.i === i);
+  const t = job.tables.find((x) => r >= x.r0 && r <= x.r1 && c >= x.c0 && c <= x.c1);
+  const css: string[] = [];
+  let fill = look?.fill || "";
+  let color = look?.color || "";
+  let weight = look?.b ? "bold" : "";
+  if (!fill && t) {
+    fill = r === t.r0 ? "#4472c4" : (r - t.r0) % 2 === 1 ? "#dde5f3" : "#f4f7fb";
+    if (r === t.r0) {
+      if (!color) color = "#ffffff";
+      weight = "bold";
+    }
+  }
+  if (deco?.fill) fill = deco.fill;
+  if (deco?.bar && deco.bar.value !== deco.bar.axis) {
+    const bar = deco.bar;
+    const a = Math.min(bar.axis, bar.value) * 100;
+    const z = Math.max(bar.axis, bar.value) * 100;
+    const col = bar.value >= bar.axis ? bar.positive : bar.negative;
+    css.push(`background-image:linear-gradient(to right,transparent ${a}%,${col} ${a}%,${col} ${z}%,transparent ${z}%)`);
+  }
+  if (fill) css.push(`background-color:${fill}`);
+  if (color) css.push(`color:${color}`);
+  if (weight) css.push(`font-weight:${weight}`);
+  if (look?.i) css.push("font-style:italic");
+  const deco2 = [look?.u ? "underline" : "", look?.strike ? "line-through" : ""].filter(Boolean).join(" ");
+  if (deco2) css.push(`text-decoration:${deco2}`);
+  if (look?.sz && look.sz !== 12) css.push(`font-size:${look.sz}px`);
+  const side = look?.h === "left" || look?.h === "right" || look?.h === "center" ? look.h : kind === 1 ? "right" : kind === 3 || kind === 4 ? "center" : "left";
+  css.push(`text-align:${side}`);
+  if (look) {
+    for (const [k, e] of [["top", look.bt], ["bottom", look.bb], ["left", look.bl], ["right", look.br]] as const) {
+      const v = edgeCss(e);
+      if (v) css.push(`border-${k}:${v}`);
+    }
+  }
+  let text = b.texts[i];
+  if (deco?.bar && !deco.bar.show) text = "";
+  if (deco?.icon) {
+    const g = `<span style="color:${deco.icon.color}">${esc(GLYPHS[deco.icon.icon] ?? "●")}</span> `;
+    text = deco.icon.show ? g + esc(text) : g;
+  } else if (deco?.rating) {
+    text = Array.from({ length: deco.rating.max }, (_, k) => `<span style="color:${k < deco.rating!.count ? deco.rating!.color : "#bbb"}">${esc(GLYPHS[deco.rating!.icon] ?? "★")}</span>`).join("");
+  } else text = esc(text);
+  const attrs = span ? `${span.rs > 1 ? ` rowspan="${span.rs}"` : ""}${span.cs > 1 ? ` colspan="${span.cs}"` : ""}` : "";
+  void o;
+  return `<td${attrs} style="${css.join(";")}">${text}</td>`;
+}
+
+/** The HTML of one page. */
+function pageHtml(job: Job, o: PrintOptions, g: Geometry, scale: number, spec: PageSpec, no: number, total: number, docName: string): HTMLElement {
+  const rows = job.rows.slice(spec.rows[0], spec.rows[1] + 1);
+  const cols = job.cols.slice(spec.cols[0], spec.cols[1] + 1);
+  const rowH = job.rowH.slice(spec.rows[0], spec.rows[1] + 1);
+  const colW = job.colW.slice(spec.cols[0], spec.cols[1] + 1);
+  const title = spec.repeatTitle ? { r: job.rows[0], h: job.rowH[0] } : null;
+  const allRows = title ? [title.r, ...rows] : rows;
+  const allH = title ? [title.h, ...rowH] : rowH;
+  const colSet = new Set(cols);
+  const rowSet = new Set(allRows);
+  // merged ranges that lie wholly on this page are joined; the cells of the others are drawn one by one
+  const joined = new Map<string, { rs: number; cs: number }>();
+  const covered = new Set<string>();
+  for (const m of job.merges) {
+    const mr = allRows.filter((r) => r >= m.r0 && r <= m.r1);
+    const mc = cols.filter((c) => c >= m.c0 && c <= m.c1);
+    if (!mr.length || !mc.length) continue;
+    const whole = job.rows.filter((r) => r >= m.r0 && r <= m.r1).length === mr.length && job.cols.filter((c) => c >= m.c0 && c <= m.c1).length === mc.length;
+    if (!whole || !rowSet.has(mr[0]) || !colSet.has(mc[0])) continue;
+    joined.set(`${mr[0]},${mc[0]}`, { rs: mr.length, cs: mc.length });
+    for (const r of mr) for (const c of mc) if (r !== mr[0] || c !== mc[0]) covered.add(`${r},${c}`);
+  }
+  const grid = o.gridlines ? "1px solid #c8c8c8" : "none";
+  const head = o.headings;
+  let html = `<table class="pp-table" style="width:${totalOf(colW) + (head ? HEAD_W : 0)}px"><colgroup>${head ? `<col style="width:${HEAD_W}px">` : ""}${colW.map((w) => `<col style="width:${w}px">`).join("")}</colgroup>`;
+  if (head) html += `<tr style="height:${HEAD_H}px"><td class="pp-head"></td>${cols.map((c) => `<td class="pp-head">${colName(c)}</td>`).join("")}</tr>`;
+  allRows.forEach((r, k) => {
+    html += `<tr style="height:${allH[k]}px">`;
+    if (head) html += `<td class="pp-head">${r + 1}</td>`;
+    for (const c of cols) {
+      if (covered.has(`${r},${c}`)) continue;
+      html += cellHtml(job, o, r, c, joined.get(`${r},${c}`) ?? null);
+    }
+    html += "</tr>";
+  });
+  html += "</table>";
+  const bodyW = totalOf(colW) + (head ? HEAD_W : 0);
+  const bodyH = totalOf(allH) + (head ? HEAD_H : 0);
+  const section = document.createElement("section");
+  section.className = "print-page";
+  section.style.width = `${g.pageW}px`;
+  section.style.height = `${g.pageH - 1}px`;
+  section.style.setProperty("--pp-grid", grid);
+  const dx = o.centre ? Math.max(0, (g.contentW - bodyW * scale) / 2) : 0;
+  section.innerHTML = `<div class="pp-clip" style="left:${g.left + dx}px;top:${g.top}px;width:${g.contentW - dx}px;height:${g.contentH}px"><div class="pp-body" style="transform:scale(${scale});width:${bodyW}px;height:${bodyH}px">${html}</div></div>`;
+  if (o.footer) {
+    const foot = document.createElement("div");
+    foot.className = "pp-foot";
+    foot.style.left = `${g.left}px`;
+    foot.style.width = `${g.contentW}px`;
+    foot.style.bottom = `${Math.max(8, g.top / 2 - 6)}px`;
+    const date = new Date().toLocaleDateString();
+    foot.innerHTML = `<span>${esc(docName)} – ${esc(job.name)}</span><span>Page ${no} of ${total}</span><span>${esc(date)}</span>`;
+    section.append(foot);
+  }
+  return section;
+}
+
+/** All the pages of the jobs, and how many there are. */
+export function buildPages(jobs: Job[], o: PrintOptions, docName: string): HTMLElement[] {
+  const g = geometry(o);
+  const specs: { job: Job; scale: number; spec: PageSpec }[] = [];
+  for (const job of jobs) {
+    const head = o.headings;
+    const totalW = totalOf(job.colW) + (head ? HEAD_W : 0);
+    const totalH = totalOf(job.rowH) + (head ? HEAD_H : 0);
+    const scale = chooseScale(o, g, totalW, totalH);
+    const titleH = o.titleRow && job.rowH.length > 1 ? job.rowH[0] : 0;
+    for (const spec of paginate(job.colW, job.rowH, g.contentW / scale, g.contentH / scale, head ? HEAD_W : 0, head ? HEAD_H : 0, titleH)) specs.push({ job, scale, spec });
+  }
+  return specs.map((s, i) => pageHtml(s.job, o, g, s.scale, s.spec, i + 1, specs.length, docName));
+}
+
+// ----- the dialog -----
+
+function field(label: string, control: HTMLElement): HTMLElement {
+  const l = document.createElement("label");
+  l.className = "form-row";
+  const s = document.createElement("span");
+  s.textContent = label;
+  l.append(s, control);
+  return l;
+}
+
+function select<T extends string>(options: [T, string][], value: T, on: (v: T) => void): HTMLSelectElement {
+  const s = document.createElement("select");
+  for (const [v, t] of options) s.append(new Option(t, v));
+  s.value = value;
+  s.addEventListener("change", () => on(s.value as T));
+  return s;
+}
+
+function check(label: string, value: boolean, on: (v: boolean) => void): HTMLElement {
+  const l = document.createElement("label");
+  l.className = "form-row check";
+  const c = document.createElement("input");
+  c.type = "checkbox";
+  c.checked = value;
+  c.addEventListener("change", () => on(c.checked));
+  const s = document.createElement("span");
+  s.textContent = label;
+  l.append(c, s);
+  return l;
+}
+
+export function openPrint(ctx: PrintContext): void {
+  const o = loadOptions();
+  const jobsCache = new Map<string, Job[]>();
+  const dlg = document.createElement("dialog");
+  dlg.className = "print-dialog";
+  const h = document.createElement("h2");
+  h.textContent = "Print";
+  const body = document.createElement("div");
+  body.className = "print-body";
+  const controls = document.createElement("div");
+  controls.className = "print-controls";
+  const preview = document.createElement("div");
+  preview.className = "print-preview";
+  preview.setAttribute("aria-label", "Preview of the pages");
+  const info = document.createElement("p");
+  info.className = "muted";
+  info.setAttribute("role", "status");
+  const percent = document.createElement("input");
+  percent.type = "number";
+  percent.min = "10";
+  percent.max = "400";
+  percent.value = String(o.percent);
+  percent.addEventListener("input", () => {
+    o.percent = Math.max(10, Math.min(400, Number(percent.value) || 100));
+    redraw();
+  });
+  const percentRow = field("Percent", percent);
+  const showPercent = () => (percentRow.hidden = o.scaleMode !== "percent");
+
+  controls.append(
+    field("Print", select([["sheet", "This sheet"], ["selection", `The selection (${rangeName(ctx.selection())})`], ["book", "The whole workbook"]], o.scope, (v) => ((o.scope = v), redraw()))),
+    field("Paper", select(PAPER_NAMES as [Paper, string][], o.paper, (v) => ((o.paper = v), redraw()))),
+    field("Direction", select([["portrait", "Portrait (upright)"], ["landscape", "Landscape (sideways)"]], o.orientation, (v) => ((o.orientation = v), redraw()))),
+    field("Margins", select<Margins>([["normal", "Normal"], ["narrow", "Narrow"], ["wide", "Wide"]], o.margins, (v) => ((o.margins = v), redraw()))),
+    field("Size", select<ScaleMode>([["width", "Fit all columns on a page"], ["page", "Fit the sheet on one page"], ["percent", "A percentage"]], o.scaleMode, (v) => ((o.scaleMode = v), showPercent(), redraw()))),
+    percentRow,
+    check("Print the grid lines", o.gridlines, (v) => ((o.gridlines = v), redraw())),
+    check("Print row numbers and column letters", o.headings, (v) => ((o.headings = v), redraw())),
+    check("Repeat the first row on every page", o.titleRow, (v) => ((o.titleRow = v), redraw())),
+    check("Footer with the page number and date", o.footer, (v) => ((o.footer = v), redraw())),
+    check("Centre across the page", o.centre, (v) => ((o.centre = v), redraw())),
+    info,
+  );
+  showPercent();
+  body.append(controls, preview);
+  const buttons = document.createElement("div");
+  buttons.className = "ask-buttons";
+  const close = document.createElement("button");
+  close.textContent = "Close";
+  const go = document.createElement("button");
+  go.textContent = "Print…";
+  go.className = "primary";
+  buttons.append(close, go);
+  const hint = document.createElement("p");
+  hint.className = "muted";
+  hint.textContent = "The print window of your browser opens next: there you can choose a printer, or “Save as PDF”. Charts and pictures are not printed yet.";
+  dlg.append(h, body, hint, buttons);
+  close.addEventListener("click", () => dlg.close());
+  dlg.addEventListener("close", () => {
+    saveOptions(o);
+    dlg.remove();
+  });
+
+  let seq = 0;
+  async function jobsFor(): Promise<Job[]> {
+    const key = o.scope === "selection" ? `sel:${rangeName(ctx.selection())}` : o.scope;
+    const hit = jobsCache.get(key);
+    if (hit) return hit;
+    const list: Job[] = [];
+    if (o.scope === "book") {
+      const sheets = ctx.sheets();
+      for (let s = 0; s < sheets.length; s++) {
+        if (sheets[s].hidden) continue;
+        const j = await loadJob(ctx, s, null);
+        if (j) list.push(j);
+      }
+    } else {
+      const j = await loadJob(ctx, ctx.active(), o.scope === "selection" ? ctx.selection() : null);
+      if (j) list.push(j);
+    }
+    jobsCache.set(key, list);
+    return list;
+  }
+
+  let pages: HTMLElement[] = [];
+  async function redraw(): Promise<void> {
+    const mine = ++seq;
+    try {
+      const jobs = await jobsFor();
+      if (mine !== seq) return;
+      pages = jobs.length ? buildPages(jobs, o, ctx.docName()) : [];
+      preview.replaceChildren();
+      if (!pages.length) {
+        info.textContent = "There is nothing to print here.";
+        go.disabled = true;
+        return;
+      }
+      go.disabled = false;
+      info.textContent = `${pages.length} page${pages.length === 1 ? "" : "s"}.`;
+      const g = geometry(o);
+      const k = Math.min(1, 300 / g.pageW);
+      for (const p of pages.slice(0, 60)) {
+        const wrap = document.createElement("div");
+        wrap.className = "pv-wrap";
+        wrap.style.width = `${g.pageW * k}px`;
+        wrap.style.height = `${g.pageH * k}px`;
+        p.style.transform = `scale(${k})`;
+        wrap.append(p);
+        preview.append(wrap);
+      }
+      if (pages.length > 60) {
+        const more = document.createElement("p");
+        more.className = "muted";
+        more.textContent = `…and ${pages.length - 60} more pages (all of them are printed).`;
+        preview.append(more);
+      }
+    } catch (e) {
+      info.textContent = e instanceof Error ? e.message : String(e);
+      go.disabled = true;
+      preview.replaceChildren();
+    }
+  }
+
+  go.addEventListener("click", () => {
+    void (async () => {
+      const jobs = await jobsFor();
+      const fresh = buildPages(jobs, o, ctx.docName());
+      dlg.close();
+      printPages(fresh, o);
+    })().catch((e) => ctx.say(e instanceof Error ? e.message : String(e), true));
+  });
+  document.body.append(dlg);
+  dlg.showModal();
+  void redraw();
+}
+
+/** Hands the pages to the browser's print window. */
+function printPages(pages: HTMLElement[], o: PrintOptions): void {
+  const g = geometry(o);
+  const root = document.createElement("div");
+  root.id = "print-root";
+  root.append(...pages);
+  const style = document.createElement("style");
+  style.textContent = `@page { size: ${g.pageMm[0]}mm ${g.pageMm[1]}mm; margin: 0 }`;
+  document.head.append(style);
+  document.body.append(root);
+  document.body.classList.add("printing");
+  const done = () => {
+    window.removeEventListener("afterprint", done);
+    document.body.classList.remove("printing");
+    root.remove();
+    style.remove();
+  };
+  window.addEventListener("afterprint", done);
+  window.print();
+}

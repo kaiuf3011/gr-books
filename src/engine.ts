@@ -1,5 +1,6 @@
 // The page's side of the calculation engine: every call is sent to a Web Worker, which holds the workbook.
 import type { ChartDef, ChartKind, SeriesData } from "./chartdraw";
+import type { Criteria } from "./filter";
 import type { Layout } from "./layoutops";
 import type { PivotLayout } from "./pivot";
 import type { CfRuleInput, CfView, Validation, ValidationResult } from "./rules";
@@ -144,6 +145,8 @@ export class Engine {
   fields = (sheet: number, r: Range) => this.call<string[]>("fields", sheet, r);
   makePivot = (sheet: number, r: Range, layout: PivotLayout) => this.call<number>("makePivot", sheet, r, layout);
   refreshPivots = (sheet: number) => this.call<number>("refreshPivots", sheet);
+  filterValues = (sheet: number, col: number, r0: number, r1: number) => this.call<{ values: { v: string; n: number }[]; truncated: boolean }>("filterValues", sheet, col, r0, r1);
+  applyFilter = (sheet: number, r0: number, r1: number, columns: [number, Criteria][]) => this.call<{ shown: number; total: number }>("applyFilter", sheet, r0, r1, columns);
   layout = (sheet: number, columns: number) => this.call<Layout>("layout", sheet, columns);
   setRowsHeight = (sheet: number, r0: number, r1: number, height: number) => this.call<void>("setRowsHeight", sheet, r0, r1, height);
   hideRows = (sheet: number, r0: number, r1: number, hidden: boolean) => this.call<void>("hideRows", sheet, r0, r1, hidden);

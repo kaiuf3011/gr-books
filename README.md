@@ -59,9 +59,21 @@ What the engine keeps in a file that this screen does not yet show: comments are
 - **Hide and show** rows and columns: View buttons, the right-click menu on row numbers or column letters, or ⌃9 / ⌃0 and ⇧⌃9 / ⇧⌃0. Arrow keys skip hidden rows and columns. Changing more than 50,000 rows at once is refused.
 - Not done: rows do not grow by themselves to fit wrapped text, merged cells do not wrap their text, and a merged range or chart that crosses the line of a frozen pane is drawn in two parts. Filters (which hide rows) are not built.
 
+## Filters
+
+Data ▸ Filter (⇧⌘L) puts a button on each heading cell of your data (the selection, or the block around the active cell; the first row is the heading row). A button opens: sort A→Z / Z→A, a text or number condition (equals, greater than, between, contains, begins with, is empty and more), and a searchable list of the values with their counts to tick or untick. Conditions on several columns all have to match. Rows that do not match are hidden, and the status line says “4 of 6 rows shown”. Data ▸ Clear filter shows all rows; Reapply filter checks the rows again after you change the data (a filter does not update by itself, as in Excel).
+
+What is saved: the hidden rows are saved in `.xlsx` (Excel shows them as hidden rows). The filter's conditions and buttons are **not** saved in the file and are forgotten when you close the workbook, because the engine has no place for them yet; reopening shows the rows still hidden, and Show rows (View tab) brings them back. Undo shows the rows again but the filter list keeps its conditions: use Clear filter. Sorting from the button sorts the whole data block with its heading and then filters again.
+
+## Printing
+
+File bar ▸ Print… (⌘P) shows the pages before anything is sent to a printer: this sheet, the selection, or the whole workbook; paper (A4, Letter, Legal, A3); upright or sideways; margins; fit all columns on a page, fit the sheet on one page, or a percentage; grid lines; row numbers and column letters; the first row repeated on every page; a footer with the file and sheet name, page number and date; centring. Pages go down first, then across (as Excel does). The Print… button then opens your browser's print window, where you choose a printer or **Save as PDF**. The cell formatting, colours, borders, merged cells, hidden rows and columns, row heights, tables and conditional formatting (colour scales, data bars, icons) are printed as you see them; the last settings are remembered.
+
+Checked: the page breaks the preview shows are the same as the pages of the PDF that Chrome makes (6 pages for the test data), and I looked at a page of that PDF. Not checked: a real printer, Safari and Firefox. Not printed yet: charts, a print area you set once and keep, manual page breaks, your own header and footer text, and pictures. A merged range that a page break cuts is printed cell by cell.
+
 ## Not built yet
 
-Pictures, notes, hyperlinks, printing. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
+Pictures, notes, hyperlinks. Your files keep them, since the engine reads and writes them. Opening an `.xls` or `.xlsb` file is refused (save it as `.xlsx` first).
 
 ## Checked, and not checked
 

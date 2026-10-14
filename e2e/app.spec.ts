@@ -322,3 +322,93 @@ test("frozen panes, merged cells, row heights and hidden rows", async ({ page })
   await expect(page.locator("#status")).toContainText("unmerged");
   expect(problems).toEqual([]);
 });
+
+test("printing builds pages, previews them, and prints them as a PDF of the same length", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    let t = "Name\tQ1\tQ2\tQ3\tQ4\tQ5\tQ6\tQ7\tQ8\tQ9\tQ10\tQ11\tQ12";
+    for (let i = 1; i <= 90; i++) t += `\nRow${i}` + Array.from({ length: 12 }, (_, j) => `\t${i * (j + 1)}`).join("");
+    const dt = new DataTransfer();
+    dt.setData("text/plain", t);
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator("#namebox")).toHaveValue("A1:M91");
+
+  // the browser's print window is replaced by a note, so that the pages can be checked
+  await page.evaluate(() => {
+    (window as unknown as { __printed: number }).__printed = 0;
+    window.print = () => {
+      (window as unknown as { __printed: number }).__printed = document.querySelectorAll("#print-root .print-page").length;
+    };
+  });
+  await page.keyboard.press("Control+p");
+  const dialog = page.locator("dialog.print-dialog");
+  await expect(dialog).toBeVisible();
+  // fitting the width: 2 pages, one column of pages
+  await expect(dialog.locator("[role=status]")).toHaveText("2 pages.");
+  // a hundred percent: 6 pages (two columns of pages, three rows of pages each)
+  await dialog.locator("select").nth(4).selectOption("percent");
+  await expect(dialog.locator("[role=status]")).toHaveText("6 pages.");
+  await expect(dialog.locator(".pv-wrap").first()).toContainText("Row1");
+  await expect(dialog.locator(".pv-wrap").nth(1)).toContainText("Name"); // the first row repeats
+  await dialog.locator("select").nth(2).selectOption("landscape");
+  await expect(dialog.locator("[role=status]")).toHaveText("8 pages.");
+  await dialog.locator("select").nth(2).selectOption("portrait");
+  await expect(dialog.locator("[role=status]")).toHaveText("6 pages.");
+  await dialog.getByRole("button", { name: "Print…" }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __printed: number }).__printed)).toBe(6);
+
+  // the same pages as a real PDF: the page breaks of the browser agree with ours
+  await page.emulateMedia({ media: "print" });
+  const pdf = await page.pdf({ preferCSSPageSize: true });
+  const count = (pdf.toString("latin1").match(/\/Type\s*\/Page[^s]/g) ?? []).length;
+  expect(count).toBe(6);
+  expect(problems).toEqual([]);
+});
+
+test("a filter hides the rows that do not match, by values and by a condition, and can be cleared and undone", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "Region\tProduct\tSales\nNorth\tA\t10\nSouth\tB\t25\nNorth\tB\t40\nEast\tA\t\nWest\tA\t5\nSouth\tA\t60");
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator("#namebox")).toHaveValue("A1:C7");
+  await page.locator('[data-tab="data"]').click();
+  await page.locator("#d-filter").click();
+  await expect(page.locator("#status")).toContainText("Filter on");
+  const button = (col: number) => page.locator(".grid-scroller").click({ position: { x: 54 + 90 * (col + 1) - 9, y: 26 + 11 } });
+
+  // by value: only North and South
+  await button(0);
+  const pop = page.locator(".filter-pop");
+  await expect(pop).toBeVisible();
+  await pop.getByLabel("East").uncheck();
+  await pop.getByLabel("West").uncheck();
+  await pop.getByRole("button", { name: "OK" }).click();
+  await expect(page.locator("#status")).toContainText("4 of 6 rows shown");
+
+  // and by a condition on another column: sales above 20
+  await button(2);
+  await page.getByRole("button", { name: /condition/i }).click();
+  await page.locator("dialog.form select").selectOption("gt");
+  await page.locator("dialog.form input[type=text]").first().fill("20");
+  await page.locator("dialog.form").getByRole("button", { name: "OK" }).click();
+  await expect(page.locator("#status")).toContainText("3 of 6 rows shown");
+
+  // clear it, then undo the clearing
+  await page.locator("#d-clearfilter").click();
+  await expect(page.locator("#status")).toContainText("all 6 rows");
+  await page.locator(".grid-scroller").focus();
+  await page.keyboard.press("Control+z");
+  await expect(page.locator("#status")).toContainText("Undone");
+  await page.locator("#d-filter").click();
+  await expect(page.locator("#status")).toContainText("Filter off");
+  expect(problems).toEqual([]);
+});
