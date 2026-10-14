@@ -721,6 +721,21 @@ async function replaceOne(): Promise<void> {
   await findStep(1);
 }
 
+// ----- zoom -----
+
+const ZOOM_STEPS = [0.25, 0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2, 3, 4];
+
+function zoomBy(dir: number): void {
+  const z = grid.zoomLevel;
+  const next = dir > 0 ? ZOOM_STEPS.find((s) => s > z + 0.001) : [...ZOOM_STEPS].reverse().find((s) => s < z - 0.001);
+  grid.setZoom(next ?? z);
+}
+
+function showZoom(z: number): void {
+  $<HTMLInputElement>("zoom-range").value = String(Math.round(z * 100));
+  $("zoom-val").textContent = `${Math.round(z * 100)}%`;
+}
+
 // ----- keyboard -----
 
 function onKey(e: KeyboardEvent): void {
@@ -738,6 +753,9 @@ function onKey(e: KeyboardEvent): void {
     if (key === "s") return handled(() => void save(e.shiftKey));
     if (key === "o") return handled(() => void pickAndOpen());
     if (key === "p" && !e.shiftKey) return handled(showPrint);
+    if (e.metaKey && !e.ctrlKey && (e.key === "=" || e.key === "+")) return handled(() => zoomBy(1));
+    if (e.metaKey && !e.ctrlKey && (e.key === "-" || e.key === "_")) return handled(() => zoomBy(-1));
+    if (e.metaKey && !e.ctrlKey && e.key === "0") return handled(() => grid.setZoom(1));
     if (key === "k" && !e.shiftKey && !inField) return handled(() => void linkDialog());
     if (key === "n" && !e.shiftKey) return handled(() => void newBook());
     if (key === "/" || key === "?") return handled(showKeys);
@@ -1624,6 +1642,9 @@ function setup(): void {
     noteHover(text, x, y) {
       showNoteTip(text, x, y);
     },
+    zoomed(z) {
+      showZoom(z);
+    },
     entered(cell, input) {
       void engine.look(active, cell.row, cell.col).then((look) => {
         if (look.wrap && input.length > 0) void run(() => fitRows(cell.row, cell.row, true));
@@ -1799,6 +1820,23 @@ function setup(): void {
   // the name box takes a click to select all of it
   $("namebox").addEventListener("focus", (e) => (e.target as HTMLInputElement).select());
   document.addEventListener("keydown", onKey);
+
+const zoomRange = $<HTMLInputElement>("zoom-range");
+const zoomVal = $("zoom-val");
+zoomRange.addEventListener("input", () => grid.setZoom(Number(zoomRange.value) / 100));
+$("zoom-in").addEventListener("click", () => zoomBy(1));
+$("zoom-out").addEventListener("click", () => zoomBy(-1));
+zoomVal.addEventListener("click", () => grid.setZoom(1));
+// pinching on a trackpad (or ctrl + wheel) zooms the sheet, not the page
+$("grid").addEventListener(
+  "wheel",
+  (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    grid.setZoom(grid.zoomLevel * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)));
+  },
+  { passive: false },
+);
   // pasting: the browser's own paste event carries the text
   document.addEventListener("paste", (e) => {
     const t = e.target as HTMLElement;

@@ -688,3 +688,26 @@ test("typing a formula suggests function names and shows the arguments", async (
   await expect(page.locator(".grid-editor")).toBeHidden();
   expect(problems).toEqual([]);
 });
+
+test("zoom: keys, slider, and clicks land on the right cell", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.keyboard.press("Meta+=");
+  await expect(page.locator("#zoom-val")).toHaveText("110%");
+  await page.locator("#zoom-range").fill("200");
+  await expect(page.locator("#zoom-val")).toHaveText("200%");
+  // at 200% a cell is twice as large: B3 is at 2 * (54 + 90 + 40) across and 2 * (26 + 44 + 10) down
+  await page.locator(".grid-scroller").click({ position: { x: 2 * (54 + 90 + 40), y: 2 * (26 + 44 + 10) } });
+  await expect(page.locator("#namebox")).toHaveValue("B3");
+  await page.keyboard.type("hi");
+  await expect(page.locator(".grid-editor")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Meta+0");
+  await expect(page.locator("#zoom-val")).toHaveText("100%");
+  await page.locator(".grid-scroller").click({ position: { x: 54 + 90 + 40, y: 26 + 44 + 10 } });
+  await expect(page.locator("#formula")).toHaveValue("hi");
+  await page.keyboard.press("Meta+-");
+  await expect(page.locator("#zoom-val")).toHaveText("90%");
+  expect(problems).toEqual([]);
+});

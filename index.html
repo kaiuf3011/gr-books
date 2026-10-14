@@ -149,6 +149,12 @@
       <footer class="status">
         <span id="status" role="status">Loading…</span>
         <span id="summary" class="summary"></span>
+        <span class="zoom" title="Zoom (⌘+ ⌘− ⌘0, or pinch)">
+          <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+          <input id="zoom-range" type="range" min="25" max="400" step="5" value="100" aria-label="Zoom" />
+          <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+          <button id="zoom-val" type="button" aria-label="Reset zoom to 100%">100%</button>
+        </span>
       </footer>
     </div>
     <input id="pic-input" type="file" accept="image/*" hidden />

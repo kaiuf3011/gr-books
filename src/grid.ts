@@ -99,6 +99,8 @@ function palette(): Palette {
 }
 
 export interface GridEvents {
+  /** The zoom changed (1 = 100%). */
+  zoomed?(zoom: number): void;
   select(cell: Cell, range: Range): void;
   /** A cell was typed into. */
   changed(): void;
@@ -139,6 +141,7 @@ export class Grid {
   private starts = new Float64Array(MAX_COLS + 1);
   private pal = palette();
   private dpr = window.devicePixelRatio || 1;
+  private zoom = 1;
   private width = 0;
   private height = 0;
   private frame = 0;
@@ -247,8 +250,8 @@ export class Grid {
 
   private layoutColumns(): void {
     for (let c = 0; c < MAX_COLS; c++) this.starts[c + 1] = this.starts[c] + this.widths[c];
-    this.spacer.style.width = `${Math.round(HEADER_W + this.starts[MAX_COLS])}px`;
-    this.spacer.style.height = `${Math.round(HEADER_H + this.rowTop(MAX_ROWS))}px`;
+    this.spacer.style.width = `${Math.round((HEADER_W + this.starts[MAX_COLS]) * this.zoom)}px`;
+    this.spacer.style.height = `${Math.round((HEADER_H + this.rowTop(MAX_ROWS)) * this.zoom)}px`;
   }
 
   /** The distance from the top of the sheet to the top of a row (a row number up to the end of the sheet). */
@@ -321,17 +324,48 @@ export class Grid {
 
   private resize(): void {
     this.dpr = window.devicePixelRatio || 1;
-    this.width = this.host.clientWidth;
-    this.height = this.host.clientHeight;
-    this.canvas.width = Math.max(1, Math.floor(this.width * this.dpr));
-    this.canvas.height = Math.max(1, Math.floor(this.height * this.dpr));
-    this.canvas.style.width = `${this.width}px`;
-    this.canvas.style.height = `${this.height}px`;
+    const z = this.zoom;
+    this.width = this.host.clientWidth / z;
+    this.height = this.host.clientHeight / z;
+    this.canvas.width = Math.max(1, Math.floor(this.host.clientWidth * this.dpr));
+    this.canvas.height = Math.max(1, Math.floor(this.host.clientHeight * this.dpr));
+    this.canvas.style.width = `${this.host.clientWidth}px`;
+    this.canvas.style.height = `${this.host.clientHeight}px`;
     this.redraw();
   }
 
+  /** The zoom factor (1 = 100%). Everything inside the grid is measured at 100% and scaled when it is drawn. */
+  get zoomLevel(): number {
+    return this.zoom;
+  }
+
+  setZoom(z: number): void {
+    z = clamp(Math.round(z * 100) / 100, 0.25, 4);
+    if (z === this.zoom) return;
+    const v = this.view();
+    this.zoom = z;
+    this.layoutColumns();
+    this.scroller.scrollLeft = v.x * z;
+    this.scroller.scrollTop = v.y * z;
+    this.resize();
+    this.events.zoomed?.(z);
+  }
+
+  /** The position of a mouse event inside the grid, at 100%. */
+  private pt(e: { clientX: number; clientY: number }): { px: number; py: number } {
+    const rect = this.scroller.getBoundingClientRect();
+    return { px: (e.clientX - rect.left) / this.zoom, py: (e.clientY - rect.top) / this.zoom };
+  }
+
+  /** The place on screen (in page pixels) of a point of the grid at 100%. */
+  private screen(x: number, y: number): { x: number; y: number } {
+    const rect = this.scroller.getBoundingClientRect();
+    return { x: rect.left + x * this.zoom, y: rect.top + y * this.zoom };
+  }
+
   private view() {
-    return { x: this.scroller.scrollLeft, y: this.scroller.scrollTop, w: this.scroller.clientWidth - HEADER_W, h: this.scroller.clientHeight - HEADER_H };
+    const z = this.zoom;
+    return { x: this.scroller.scrollLeft / z, y: this.scroller.scrollTop / z, w: this.scroller.clientWidth / z - HEADER_W, h: this.scroller.clientHeight / z - HEADER_H };
   }
 
   /** Where a column starts on the page; the frozen columns do not scroll. */
@@ -504,14 +538,14 @@ export class Grid {
     if (c.row >= this.frozenRows) {
       const top = this.rowTop(c.row) - fh;
       const bottom = this.rowTop(c.row + 1) - fh;
-      if (top < v.y) s.scrollTop = top;
-      else if (bottom > v.y + v.h - fh) s.scrollTop = bottom - (v.h - fh);
+      if (top < v.y) s.scrollTop = top * this.zoom;
+      else if (bottom > v.y + v.h - fh) s.scrollTop = (bottom - (v.h - fh)) * this.zoom;
     }
     if (c.col >= this.frozenCols) {
       const left = this.starts[c.col] - fw;
       const right = this.starts[c.col + 1] - fw;
-      if (left < v.x) s.scrollLeft = left;
-      else if (right > v.x + v.w - fw) s.scrollLeft = right - (v.w - fw);
+      if (left < v.x) s.scrollLeft = left * this.zoom;
+      else if (right > v.x + v.w - fw) s.scrollLeft = (right - (v.w - fw)) * this.zoom;
     }
   }
 
@@ -586,11 +620,10 @@ export class Grid {
   }
 
   /** Whether a point of the heading row is on a filter button, and which column's. */
-  private filterColAt(h: { cell: Cell; header: string | null }, e: { clientX: number }): number | null {
+  private filterColAt(h: { cell: Cell; header: string | null }, e: { clientX: number; clientY: number }): number | null {
     const f = this.filter;
     if (!f || h.header || h.cell.row !== f.row || h.cell.col < f.c0 || h.cell.col > f.c1) return null;
-    const rect = this.scroller.getBoundingClientRect();
-    const x = this.sheetX(e.clientX - rect.left - HEADER_W, this.scroller.scrollLeft);
+    const x = this.sheetX(this.pt(e).px - HEADER_W, this.view().x);
     return x >= this.starts[h.cell.col + 1] - 20 ? h.cell.col : null;
   }
 
@@ -615,9 +648,9 @@ export class Grid {
   openActiveList(): void {
     if (!this.listArrow()) return;
     const v = this.view();
-    const rect = this.scroller.getBoundingClientRect();
     const a = this.anchor;
-    this.events.openList(a, rect.left + this.colX(a.col, v.x), rect.top + this.rowEnd(a.row, v.y));
+    const at = this.screen(this.colX(a.col, v.x), this.rowEnd(a.row, v.y));
+    this.events.openList(a, at.x, at.y);
   }
 
   get selectedFloat(): FloatRef | null {
@@ -662,9 +695,7 @@ export class Grid {
 
   /** The chart or picture under a point of the page, the top one first (pictures lie over charts). */
   private floatAt(e: { clientX: number; clientY: number }): FloatRef | null {
-    const rect = this.scroller.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+    const { px, py } = this.pt(e);
     if (px < HEADER_W || py < HEADER_H) return null;
     const v = this.view();
     const inside = (a: Anchor) => {
@@ -735,13 +766,11 @@ export class Grid {
 
   /** The cell under a point of the page, and what part of the grid it is. */
   private hit(e: { clientX: number; clientY: number }) {
-    const rect = this.scroller.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+    const { px, py } = this.pt(e);
     const v = this.view();
     const x = this.sheetX(px - HEADER_W, v.x);
     const y = this.sheetY(py - HEADER_H, v.y);
-    if (px > this.scroller.clientWidth || py > this.scroller.clientHeight) return null;
+    if (px > this.width || py > this.height) return null;
     const col = this.colAt(Math.max(0, x));
     const row = this.rowAt(Math.max(0, y));
     const header = px < HEADER_W && py < HEADER_H ? "all" : py < HEADER_H ? "col" : px < HEADER_W ? "row" : null;
@@ -766,11 +795,9 @@ export class Grid {
     const r = this.range;
     if (r.r1 >= MAX_ROWS - 1 || r.c1 >= MAX_COLS - 1) return false;
     const v = this.view();
-    const rect = this.scroller.getBoundingClientRect();
     const hx = this.colEnd(r.c1, v.x);
     const hy = this.rowEnd(r.r1, v.y);
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+    const { px, py } = this.pt(e);
     return px > HEADER_W && py > HEADER_H && Math.abs(px - hx) <= 5 && Math.abs(py - hy) <= 5;
   }
 
@@ -790,8 +817,8 @@ export class Grid {
     const fcol = this.floatAt(e) === null ? this.filterColAt(h, e) : null;
     if (fcol !== null) {
       const v = this.view();
-      const rect = this.scroller.getBoundingClientRect();
-      this.events.filterButton(fcol, rect.left + this.colX(fcol, v.x), rect.top + this.rowEnd(h.cell.row, v.y));
+      const at = this.screen(this.colX(fcol, v.x), this.rowEnd(h.cell.row, v.y));
+      this.events.filterButton(fcol, at.x, at.y);
       return;
     }
     if (!h.header && followKey(e) && this.floatAt(e) === null) {
@@ -803,8 +830,7 @@ export class Grid {
       }
     }
     if (!h.header && this.floatAt(e) === null && this.listArrow() && h.cell.row === this.anchor.row && h.cell.col === this.anchor.col) {
-      const rect = this.scroller.getBoundingClientRect();
-      const x = this.sheetX(e.clientX - rect.left - HEADER_W, this.scroller.scrollLeft);
+      const x = this.sheetX(this.pt(e).px - HEADER_W, this.view().x);
       if (x >= this.starts[h.cell.col + 1] - 18) {
         this.openActiveList();
         return;
@@ -815,11 +841,9 @@ export class Grid {
       this.selectFloat(fl);
       const d = this.anchorOf(fl);
       const b = this.chartBox(d);
-      const rect = this.scroller.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-      const bx = this.pageX(b.x, this.scroller.scrollLeft);
-      const by = this.pageY(b.y, this.scroller.scrollTop);
+      const { px: x, py: y } = this.pt(e);
+      const bx = this.pageX(b.x, this.view().x);
+      const by = this.pageY(b.y, this.view().y);
       const corner = x >= bx + b.w - 12 && y >= by + b.h - 12;
       this.drag = { ref: fl, mode: corner ? "size" : "move", x: e.clientX, y: e.clientY, anchor: { ...d }, moved: false };
       this.scroller.setPointerCapture(e.pointerId);
@@ -880,8 +904,8 @@ export class Grid {
     }
     if (this.drag) {
       const d = this.drag;
-      const dx = e.clientX - d.x;
-      const dy = e.clientY - d.y;
+      const dx = (e.clientX - d.x) / this.zoom;
+      const dy = (e.clientY - d.y) / this.zoom;
       if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
       d.moved = true;
       const b = this.chartBox(d.anchor);
@@ -902,12 +926,12 @@ export class Grid {
     }
     if (this.resizing) {
       const r = this.resizing;
-      this.setColumnWidth(r.first, r.last, clamp(Math.round(r.startW + e.clientX - r.startX), 12, 800));
+      this.setColumnWidth(r.first, r.last, clamp(Math.round(r.startW + (e.clientX - r.startX) / this.zoom), 12, 800));
       return;
     }
     if (this.rowResizing) {
       const r = this.rowResizing;
-      this.setRowHeight(r.first, r.last, clamp(Math.round(r.startH + e.clientY - r.startY), 4, 400));
+      this.setRowHeight(r.first, r.last, clamp(Math.round(r.startH + (e.clientY - r.startY) / this.zoom), 4, 400));
       return;
     }
     const h = this.hit(e);
@@ -1013,8 +1037,10 @@ export class Grid {
     const v = this.view();
     const x = this.colX(cell.col, v.x);
     const y = this.rowY(cell.row, v.y);
-    this.editor.style.left = `${x}px`;
-    this.editor.style.top = `${y}px`;
+    this.editor.style.transformOrigin = "0 0";
+    this.editor.style.transform = this.zoom === 1 ? "" : `scale(${this.zoom})`;
+    this.editor.style.left = `${x * this.zoom}px`;
+    this.editor.style.top = `${y * this.zoom}px`;
     const m = this.mergeAt(cell.row, cell.col);
     this.editor.style.minWidth = `${m ? this.starts[m.c1 + 1] - this.starts[m.c0] : this.widths[cell.col]}px`;
     this.editor.style.height = `${m ? this.rowTop(m.r1 + 1) - this.rowTop(m.r0) : this.rowH(cell.row)}px`;
@@ -1195,7 +1221,7 @@ export class Grid {
   private draw(): void {
     const { ctx, pal: p } = this;
     const v = this.view();
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.setTransform(this.dpr * this.zoom, 0, 0, this.dpr * this.zoom, 0, 0);
     ctx.fillStyle = p.bg;
     ctx.fillRect(0, 0, this.width, this.height);
     const panes = this.panes(v);

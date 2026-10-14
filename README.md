@@ -42,6 +42,8 @@ A spreadsheet that runs entirely in your browser and installs like an app. No se
 
 ## Everyday editing
 
+- **Zoom** (25%–400%): ⌘+ ⌘− ⌘0, the slider in the status bar, or pinch / Ctrl+wheel. It scales the sheet only; the zoom is not saved in files. Not checked on a real Mac trackpad.
+
 - **Wrap text** (Home ▸ Wrap) breaks long text onto several lines inside the cell, and the rows grow to hold it (also when you type into a wrapped cell). Top, Middle and Bottom set where text sits in a tall cell. Double-click the line under a row number to fit that row to its text.
 - **Fill handle:** drag the small square at the bottom right corner of the selection to continue a series (numbers, weekdays, months, dates, formulas) down, up, right or left. A dashed outline shows where it will go; Undo takes it back in one step.
 - **Paste special** (Home ▸ Paste special, ⌃⌘V, or right-click): values only, formulas only, formats only, values and number formats, or transposed. It works on what you copied inside this workbook.

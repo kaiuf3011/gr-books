@@ -693,3 +693,21 @@ dialog.print-dialog[open] {
   display: block;
   color: var(--muted);
 }
+
+.zoom {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.zoom button {
+  min-width: 22px;
+  padding: 0 4px;
+}
+.zoom input[type="range"] {
+  width: 110px;
+}
+#zoom-val {
+  min-width: 44px;
+  text-align: right;
+}

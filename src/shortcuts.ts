@@ -40,6 +40,7 @@ export const SHORTCUTS: { group: string; items: [string, string][] }[] = [
     group: "Format",
     items: [
       ["Bold, italic, underline", "⌘B  ⌘I  ⌘U"],
+      ["Zoom in, out, 100%", "⌘+  ⌘−  ⌘0"],
       ["Strikethrough", "⌘5"],
       ["Align left / centre", "⌘L  /  ⌘E"],
       ["Number format: general", "⌃⇧~"],
