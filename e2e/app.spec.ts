@@ -576,3 +576,47 @@ test("wrapped text breaks into lines and the row grows to hold them", async ({ p
   await expect(page.locator("#f-wrap")).toHaveAttribute("aria-pressed", "false");
   expect(problems).toEqual([]);
 });
+
+test("dragging the fill handle continues a series down and across", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await cell(page, 0, 0);
+  for (const v of ["1", "2"]) {
+    await page.keyboard.type(v);
+    await page.keyboard.press("Enter");
+  }
+  await goTo(page, "C1");
+  for (const v of ["Mon", "Tue"]) {
+    await page.keyboard.type(v);
+    await page.keyboard.press("Tab");
+  }
+  const box = (await page.locator(".grid-scroller").boundingBox())!;
+  const at = (col: number, row: number) => ({ x: box.x + 54 + 90 * col, y: box.y + 26 + 22 * row });
+  const drag = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 6 });
+    await page.mouse.up();
+  };
+  // down: A1:A2 holds 1, 2; the handle is at the bottom right corner of the selection
+  await goTo(page, "A1:A2");
+  await drag(at(1, 2), { x: at(0, 6).x + 40, y: at(0, 6).y - 10 });
+  await expect(page.locator("#namebox")).toHaveValue("A1:A6");
+  await goTo(page, "A6");
+  await expect(page.locator("#formula")).toHaveValue("6");
+  // across: C1:D1 holds Mon, Tue (the days continue)
+  await goTo(page, "C1:D1");
+  await drag(at(4, 1), { x: at(6, 1).x - 40, y: at(6, 1).y - 10 });
+  await expect(page.locator("#namebox")).toHaveValue("C1:F1"); // the filled cells are selected
+  await goTo(page, "F1");
+  await expect(page.locator("#formula")).toHaveValue("Thu");
+  await goTo(page, "G1");
+  await expect(page.locator("#formula")).toHaveValue("");
+  // and Undo takes it back in one step
+  await page.locator(".grid-scroller").focus();
+  await page.keyboard.press("Control+z");
+  await goTo(page, "F1");
+  await expect(page.locator("#formula")).toHaveValue("");
+  expect(problems).toEqual([]);
+});

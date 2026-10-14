@@ -181,6 +181,11 @@ const ops: Record<string, (...a: never[]) => unknown> = {
   insert: (sheet: number, kind: string, at: number, count: number) => (kind === "row" ? m().insertRows(sheet, at + 1, count) : m().insertColumns(sheet, at + 1, count)),
   remove: (sheet: number, kind: string, at: number, count: number) => (kind === "row" ? m().deleteRows(sheet, at + 1, count) : m().deleteColumns(sheet, at + 1, count)),
   setWidth: (sheet: number, c0: number, c1: number, width: number) => m().setColumnsWidth(sheet, c0 + 1, c1 + 1, width),
+  /** Fills the cells of `r` on to row (or column) `to` (0-based), up or down (or left or right), continuing series like Excel does. */
+  fillTo: (sheet: number, r: Range, direction: "rows" | "cols", to: number) => {
+    if (direction === "rows") m().autoFillRows(area(sheet, r), to + 1);
+    else m().autoFillColumns(area(sheet, r), to + 1);
+  },
   freeze: (sheet: number, rows: number, cols: number) => m().setFrozen(sheet, rows, cols),
   frozen: (sheet: number) => ({ rows: m().getFrozenRowsCount(sheet), cols: m().getFrozenColumnsCount(sheet) }),
   copy: (sheet: number, r: Range) => {

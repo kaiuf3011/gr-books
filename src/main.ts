@@ -1555,6 +1555,13 @@ function setup(): void {
     error(m) {
       say(`Something went wrong: ${m}`, true);
     },
+    fillDragged(source, direction, to) {
+      void run(async () => {
+        await engine.fillTo(active, source, direction, to);
+        const extended = direction === "rows" ? { ...source, r0: Math.min(source.r0, to), r1: Math.max(source.r1, to) } : { ...source, c0: Math.min(source.c0, to), c1: Math.max(source.c1, to) };
+        grid.selectRange({ row: extended.r0, col: extended.c0 }, { row: extended.r1, col: extended.c1 });
+      }, "Filled. Undo takes it back.");
+    },
     rowFit(row) {
       void run(() => fitRows(row, row), "Row height fitted to its text.");
     },
