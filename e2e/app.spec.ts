@@ -1196,16 +1196,16 @@ test("Rotate and Crop work on a selected picture, are saved in the file, and Und
   await expect(page.locator("#status")).toContainText("Picture turned");
   await page.locator("#s-picrot").click();
   await page.locator("#s-piccrop").click();
-  await page.getByLabel("Left").fill("10");
-  await page.getByLabel("Right").fill("25");
+  await page.getByLabel("Left", { exact: true }).fill("10");
+  await page.getByLabel("Right", { exact: true }).fill("25");
   await page.getByRole("button", { name: "Crop", exact: true }).click();
   await expect(page.locator("#status")).toContainText("Picture cropped");
   await page.locator("#s-picfliph").click();
   await expect(page.locator("#status")).toContainText("Picture flipped");
   // wrong input is refused with a message, nothing changes
   await page.locator("#s-piccrop").click();
-  await page.getByLabel("Left").fill("70");
-  await page.getByLabel("Right").fill("40");
+  await page.getByLabel("Left", { exact: true }).fill("70");
+  await page.getByLabel("Right", { exact: true }).fill("40");
   await page.getByRole("button", { name: "Crop", exact: true }).click();
   await expect(page.locator("#status")).toContainText("must be a number from 0 to 95");
 
