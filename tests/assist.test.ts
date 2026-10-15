@@ -21,6 +21,12 @@ describe("understanding a request", () => {
     expect(parse("summarize this", headers)).toEqual({ kind: "profile" });
     expect(parse("explain this formula", headers)).toEqual({ kind: "explain" });
   });
+  it("takes \"total\" as the kind of answer when another column is named too", () => {
+    const h = ["ID", "Qty", "Total"];
+    expect(parse("total qty", h)).toEqual({ kind: "stat", fn: "sum", col: 1 });
+    expect(parse("sum total", h)).toEqual({ kind: "stat", fn: "sum", col: 2 });
+    expect(parse("total", h)).toEqual({ kind: "stat", fn: "sum", col: 2 });
+  });
   it("does not guess when a column is missing or the request is unknown", () => {
     expect(parse("sum", headers)).toBeNull();
     expect(parse("tell me a joke", headers)).toBeNull();

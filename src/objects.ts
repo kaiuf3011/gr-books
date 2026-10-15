@@ -1,5 +1,6 @@
 // Charts, tables and pivot tables on the worker side: reading what they point at, and building them from a selection.
 import type { Model } from "./engine-wasm/wasm.js";
+import { maxOf } from "./numbers";
 import type { ChartDef, ChartKind, SeriesData } from "./chartdraw";
 import { type PivotLayout, pivot } from "./pivot";
 import { type Range, colName, parseCell, rangeName } from "./refs";
@@ -189,7 +190,7 @@ export function makeObjectOps(m: () => Model, sheetNames: () => string[]) {
         return { p, layout, grid: compute(p.source, layout) };
       });
       if (!next.length) return 0;
-      const pivots = next.map(({ p, grid }) => ({ ...p, rows: grid.length, columns: Math.max(...grid.map((r) => r.length)) }));
+      const pivots = next.map(({ p, grid }) => ({ ...p, rows: grid.length, columns: maxOf(grid.map((r) => r.length)) }));
       const clear = list.map((p) => [p.row, p.column, p.row + p.rows - 1, p.column + p.columns - 1]);
       const out: [number, number, string][] = [];
       next.forEach(({ p, grid }) => grid.forEach((row, r) => row.forEach((v, c) => v !== "" && out.push([p.row + r, p.column + c, v]))));
@@ -217,7 +218,7 @@ export function makeObjectOps(m: () => Model, sheetNames: () => string[]) {
   }
 
   function write(sheet: number, name: string, source: string, layout: PivotLayout, grid: string[][], clear: number[][] | null): void {
-    const cols = Math.max(...grid.map((r) => r.length));
+    const cols = maxOf(grid.map((r) => r.length));
     const out: [number, number, string][] = [];
     grid.forEach((row, r) => row.forEach((v, c) => v !== "" && out.push([1 + r, 1 + c, v])));
     m().setPivots(sheet, [{ name, source, definition: JSON.stringify(layout), row: 1, column: 1, rows: grid.length, columns: cols }] as never, (clear ?? []) as never, out as never);

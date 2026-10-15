@@ -1,4 +1,5 @@
 // Draws a chart on a canvas from its definition and the numbers it points at.
+import { maxOf, minOf } from "./numbers";
 
 export type ChartKind = "column" | "bar" | "line" | "area" | "pie" | "doughnut" | "scatter";
 
@@ -237,13 +238,13 @@ function drawAxes(ctx: CanvasRenderingContext2D, def: ChartDef, data: SeriesData
   const horizontal = def.kind === "bar";
   const { lo, hi } = valueRange(def, data);
   const axis = niceAxis(lo, hi);
-  const n = Math.max(...data.map((d) => d.values.length));
+  const n = maxOf(data.map((d) => d.values.length));
   const labels = Array.from({ length: n }, (_, i) => data.find((d) => d.labels[i])?.labels[i] ?? String(i + 1));
   ctx.font = `11px ${FONT}`;
   const tickText = (v: number) => (def.grouping === "percent" ? `${Math.round(v * 100)}%` : formatTick(v, axis.step));
   let widest = 0;
   for (let v = axis.min; v <= axis.max + axis.step / 2; v += axis.step) widest = Math.max(widest, ctx.measureText(tickText(v)).width);
-  const labelW = horizontal ? Math.min(90, Math.max(...labels.map((l) => ctx.measureText(l).width), 20)) : widest;
+  const labelW = horizontal ? Math.min(90, maxOf(labels.map((l) => ctx.measureText(l).width), 20)) : widest;
   const hasSide = horizontal ? def.xTitle : def.yTitle;
   const hasBottom = horizontal ? def.yTitle : def.xTitle;
   const box = { l: left + labelW + 10 + (hasSide ? 16 : 0), t: top + 6, r: right - 6, b: bottom - (horizontal ? 18 : 22) - (hasBottom ? 16 : 0) };
@@ -280,7 +281,7 @@ function drawAxes(ctx: CanvasRenderingContext2D, def: ChartDef, data: SeriesData
   const band = (horizontal ? box.b - box.t : box.r - box.l) / n;
   const centre = (i: number) => (horizontal ? box.t + band * (i + 0.5) : box.l + band * (i + 0.5));
   ctx.fillStyle = col.text;
-  const every = Math.max(1, Math.ceil((horizontal ? 16 : Math.max(...labels.map((l) => ctx.measureText(l).width), 10) + 6) / band));
+  const every = Math.max(1, Math.ceil((horizontal ? 16 : maxOf(labels.map((l) => ctx.measureText(l).width), 10) + 6) / band));
   labels.forEach((l, i) => {
     if (i % every) return;
     if (horizontal) {
@@ -381,9 +382,9 @@ function drawScatter(ctx: CanvasRenderingContext2D, def: ChartDef, data: SeriesD
   const all = xs.flat().filter((v) => Number.isFinite(v));
   const useIndex = all.length === 0;
   const px = (s: number, i: number) => (useIndex ? i + 1 : xs[s][i]);
-  const xa = niceAxis(useIndex ? 1 : Math.min(...all), useIndex ? Math.max(2, ...data.map((d) => d.values.length)) : Math.max(...all));
+  const xa = niceAxis(useIndex ? 1 : minOf(all), useIndex ? maxOf(data.map((d) => d.values.length), 2) : maxOf(all));
   const ys = data.flatMap((d) => d.values).filter((v) => Number.isFinite(v));
-  const ya = niceAxis(Math.min(...ys), Math.max(...ys));
+  const ya = niceAxis(minOf(ys), maxOf(ys));
   ctx.font = `11px ${FONT}`;
   let widest = 0;
   for (let v = ya.min; v <= ya.max + ya.step / 2; v += ya.step) widest = Math.max(widest, ctx.measureText(formatTick(v, ya.step)).width);

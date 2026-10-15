@@ -62,7 +62,16 @@ const CHART_WORDS: [ChartKind, RegExp][] = [
 export function parse(text: string, headers: string[], firstCol = 0): Intent | null {
   const q = norm(text);
   if (!q) return null;
-  const col = findColumn(text, headers, firstCol);
+  // a word like "total" or "count" that starts a request is the kind of answer wanted, not the column called Total
+  let col = -1;
+  for (const [, re] of STAT_WORDS) {
+    const m = re.exec(q);
+    if (m && col < 0) {
+      const rest = findColumn((q.slice(0, m.index) + " " + q.slice(m.index + m[0].length)).trim(), headers, firstCol);
+      if (rest >= 0) col = rest;
+    }
+  }
+  if (col < 0) col = findColumn(text, headers, firstCol);
   if (/\b(explain|what does|what is this formula|describe this formula)\b/.test(q) && /\b(formula|cell|this)\b/.test(q)) return { kind: "explain" };
   if (/\b(problem|problems|issue|issues|clean|check|duplicate|duplicates|blank|blanks|empty|missing|errors?)\b/.test(q)) return { kind: "problems" };
   if (/\b(summar\w+|describe|overview|insights?|profile|analy[sz]e|about my data|understand)\b/.test(q)) return { kind: "profile" };

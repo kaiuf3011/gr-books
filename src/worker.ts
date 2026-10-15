@@ -4,6 +4,7 @@ import init, { Model } from "./engine-wasm/wasm.js";
 import wasmUrl from "./engine-wasm/wasm_bg.wasm?url";
 import { decode, guessSeparator, parse, stringify } from "./csv";
 import type { Block, Deco, Kind, Look, Opened, SheetInfo } from "./engine";
+import { maxOf } from "./numbers";
 import { fixMedia } from "./mediafix";
 import { makeObjectOps } from "./objects";
 import { makeSheetOps } from "./sheetops";
@@ -92,6 +93,7 @@ function replaceIn(s: string, q: string, by: string, matchCase: boolean, whole: 
 const ops: Record<string, (...a: never[]) => unknown> = {
   newBook: () => fresh(new Model("Book1", "en", "UTC", "en")),
   open: async (name: string, bytes: Uint8Array) => {
+    if (!isZip(bytes) && /\.(xlsx|xlsm)$/i.test(name)) throw new Error("This is not a valid .xlsx file (it is not an Excel workbook, or it is damaged).");
     if (isZip(bytes)) {
       const fixed = await fixMedia(bytes);
       bytes = fixed.bytes;
@@ -257,7 +259,7 @@ const ops: Record<string, (...a: never[]) => unknown> = {
     const rows = parse(t.replace(/\r?\n$/, ""), "\t");
     if (!rows.length) return null;
     x.pasteGrid({ sheet, row: row + 1, column: col + 1, width: 1, height: 1 }, rows);
-    return { r0: row, c0: col, r1: row + rows.length - 1, c1: col + Math.max(...rows.map((r) => r.length)) - 1 };
+    return { r0: row, c0: col, r1: row + rows.length - 1, c1: col + maxOf(rows.map((r) => r.length)) - 1 };
   },
   /** Moves cells to another place on the sheet like cut and paste, without touching the copied cells. */
   move: (sheet: number, r: Range, row: number, col: number) => {
