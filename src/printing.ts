@@ -92,7 +92,7 @@ function dataUrl(bytes: Uint8Array, type: string): Promise<string> {
 }
 
 /** What each sheet sets for itself (see printsetup): these are not kept in the dialog's own saved settings. */
-const LOOK_KEYS = ["orientation", "paper", "gridlines", "headerL", "headerC", "headerR", "footer", "footerL", "footerC", "footerR"] as const;
+const LOOK_KEYS = ["orientation", "paper", "gridlines", "headerL", "headerC", "headerR", "footer", "footerL", "footerC", "footerR", "margins", "scaleMode", "percent", "headings", "centre", "titleRow"] as const;
 
 const loadOptions = (): PrintOptions => {
   try {
@@ -391,7 +391,7 @@ function check(label: string, value: boolean, on: (v: boolean) => void): HTMLEle
 function sideNote(sheet: string): HTMLElement {
   const p = document.createElement("p");
   p.className = "muted";
-  p.textContent = `Paper, direction, grid lines, header and footer are kept for the sheet “${sheet}” (and saved with it in an .xlsx file); the other settings are for all sheets.`;
+  p.textContent = `These settings (everything below except “Print” and “Use the print area”) are kept for the sheet “${sheet}” and saved with it in an .xlsx file.`;
   return p;
 }
 
@@ -439,11 +439,7 @@ export function openPrint(ctx: PrintContext): void {
   percent.type = "number";
   percent.min = "10";
   percent.max = "400";
-  percent.value = String(o.percent);
-  percent.addEventListener("input", () => {
-    o.percent = Math.max(10, Math.min(400, Number(percent.value) || 100));
-    redraw();
-  });
+  percent.addEventListener("input", () => setLook({ percent: Math.max(10, Math.min(400, Number(percent.value) || 100)) }));
   // paper, direction, grid lines, header and footer belong to the sheet that is open; the rest to the dialog
   const me = ctx.sheets()[ctx.active()]?.name ?? "";
   const look = () => effective(o, me);
@@ -451,23 +447,24 @@ export function openPrint(ctx: PrintContext): void {
     setPage(me, patch);
     void redraw();
   };
+  percent.value = String(look().percent);
   const percentRow = field("Percent", percent);
-  const showPercent = () => (percentRow.hidden = o.scaleMode !== "percent");
+  const showPercent = () => (percentRow.hidden = look().scaleMode !== "percent");
 
   controls.append(
     field("Print", select([["sheet", "This sheet"], ["selection", `The selection (${rangeName(ctx.selection())})`], ["book", "The whole workbook"]], o.scope, (v) => ((o.scope = v), redraw()))),
     field("Paper", select(PAPER_NAMES as [Paper, string][], look().paper, (v) => setLook({ paper: v }))),
     field("Direction", select([["portrait", "Portrait (upright)"], ["landscape", "Landscape (sideways)"]], look().orientation, (v) => setLook({ orientation: v }))),
-    field("Margins", select<Margins>([["normal", "Normal"], ["narrow", "Narrow"], ["wide", "Wide"]], o.margins, (v) => ((o.margins = v), redraw()))),
-    field("Size", select<ScaleMode>([["width", "Fit all columns on a page"], ["page", "Fit the sheet on one page"], ["percent", "A percentage"]], o.scaleMode, (v) => ((o.scaleMode = v), showPercent(), redraw()))),
+    field("Margins", select<Margins>([["normal", "Normal"], ["narrow", "Narrow"], ["wide", "Wide"]], look().margins, (v) => setLook({ margins: v }))),
+    field("Size", select<ScaleMode>([["width", "Fit all columns on a page"], ["page", "Fit the sheet on one page"], ["percent", "A percentage"]], look().scaleMode, (v) => (setLook({ scaleMode: v }), showPercent()))),
     percentRow,
     check("Print the grid lines", look().gridlines, (v) => setLook({ gridlines: v })),
-    check("Print row numbers and column letters", o.headings, (v) => ((o.headings = v), redraw())),
-    check("Repeat the first row on every page", o.titleRow, (v) => ((o.titleRow = v), redraw())),
+    check("Print row numbers and column letters", look().headings, (v) => setLook({ headings: v })),
+    check("Repeat the first row on every page", look().titleRow, (v) => setLook({ titleRow: v })),
     check("Use the print area of the sheet (View ▸ Set print area)", o.useArea, (v) => ((o.useArea = v), redraw())),
     check("Footer", look().footer, (v) => setLook({ footer: v })),
     headerFooterFields(look, setLook),
-    check("Centre across the page", o.centre, (v) => ((o.centre = v), redraw())),
+    check("Centre across the page", look().centre, (v) => setLook({ centre: v })),
     sideNote(me),
     info,
   );

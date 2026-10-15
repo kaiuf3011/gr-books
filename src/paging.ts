@@ -82,7 +82,7 @@ export const PAPER_NAMES: [Paper, string][] = [
   ["a3", "A3"],
 ];
 
-const MARGIN_IN: Record<Margins, { lr: number; tb: number }> = {
+export const MARGIN_IN: Record<Margins, { lr: number; tb: number }> = {
   normal: { lr: 0.7, tb: 0.75 },
   narrow: { lr: 0.25, tb: 0.75 },
   wide: { lr: 1, tb: 1 },

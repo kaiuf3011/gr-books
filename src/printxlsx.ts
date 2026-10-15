@@ -1,7 +1,7 @@
 // Print settings in an .xlsx file: print area, manual page breaks, paper, direction, grid lines, header and footer.
 // The engine does not write these, so they are added to the finished file, and read back from a file that is opened.
 import { BLANK, type Cond, type Criteria } from "./filter";
-import { type Paper, type PrintOptions, DEFAULT_PRINT } from "./paging";
+import { MARGIN_IN, type Margins, type ScaleMode, type Paper, type PrintOptions, DEFAULT_PRINT } from "./paging";
 import type { Range } from "./refs";
 import { bytesOf, readZip, textOf, writeZip } from "./zip";
 
@@ -21,7 +21,8 @@ export interface SheetFilter {
   columns: [number, Criteria][];
 }
 
-export type PrintLook = Pick<PrintOptions, "orientation" | "paper" | "gridlines" | "headerL" | "headerC" | "headerR" | "footer" | "footerL" | "footerC" | "footerR">;
+export type PrintLook = Pick<PrintOptions, "orientation" | "paper" | "gridlines" | "headerL" | "headerC" | "headerR" | "footer" | "footerL" | "footerC" | "footerR"> &
+  Partial<Pick<PrintOptions, "margins" | "scaleMode" | "percent" | "headings" | "centre" | "titleRow">>;
 
 export interface PrintInfo {
   sheets: SheetPrint[];
@@ -124,20 +125,33 @@ const joinHeader = (l: string, c: string, r: string) => `${l ? `&L${toExcelText(
 
 const strip = (xml: string, tag: string) => xml.replace(new RegExp(`<${tag}(\\s[^>]*)?(/>|>[\\s\\S]*?</${tag}>)`, "g"), "");
 
-function sheetPieces(sheet: SheetPrint | undefined, base: PrintInfo["options"]): { before: string; after: string } {
+function sheetPieces(sheet: SheetPrint | undefined, base: PrintInfo["options"]): { before: string; after: string; margins: string; fit: string } {
   const d = DEFAULT_PRINT;
   const o = { ...base, ...(sheet?.page ?? {}) };
+  const p = sheet?.page ?? {};
   let before = "";
   let after = "";
-  if (o.gridlines) before += '<printOptions gridLines="1"/>';
-  if (o.orientation !== "portrait" || o.paper !== "a4") after += `<pageSetup paperSize="${PAPER_CODE[o.paper]}" orientation="${o.orientation}"/>`;
+  let margins = "";
+  let fit = "";
+  if (o.gridlines || p.headings || p.centre) before += `<printOptions${p.centre ? ' horizontalCentered="1"' : ""}${p.headings ? ' headings="1"' : ""}${o.gridlines ? ' gridLines="1"' : ""}/>`;
+  if (p.margins) {
+    const m = MARGIN_IN[p.margins];
+    margins = `<pageMargins left="${m.lr}" right="${m.lr}" top="${m.tb}" bottom="${m.tb}" header="0.3" footer="0.3"/>`;
+  }
+  let scale = "";
+  if (p.scaleMode === "percent") scale = ` scale="${Math.round(p.percent ?? 100)}"`;
+  else if (p.scaleMode === "width" || p.scaleMode === "page") {
+    scale = ` fitToWidth="1" fitToHeight="${p.scaleMode === "width" ? 0 : 1}"`;
+    fit = '<pageSetUpPr fitToPage="1"/>';
+  }
+  if (o.orientation !== "portrait" || o.paper !== "a4" || scale) after += `<pageSetup paperSize="${PAPER_CODE[o.paper]}"${scale} orientation="${o.orientation}"/>`;
   const head = joinHeader(o.headerL, o.headerC, o.headerR);
   const footer = o.footer ? joinHeader(o.footerL, o.footerC, o.footerR) : "";
   const customFooter = o.footer && (o.footerL !== d.footerL || o.footerC !== d.footerC || o.footerR !== d.footerR);
   if (head || customFooter) after += `<headerFooter>${head ? `<oddHeader>${esc(head)}</oddHeader>` : ""}${customFooter ? `<oddFooter>${esc(footer)}</oddFooter>` : ""}</headerFooter>`;
   if (sheet?.rows.length) after += `<rowBreaks count="${sheet.rows.length}" manualBreakCount="${sheet.rows.length}">${sheet.rows.map((r) => `<brk id="${r}" max="16383" man="1"/>`).join("")}</rowBreaks>`;
   if (sheet?.cols.length) after += `<colBreaks count="${sheet.cols.length}" manualBreakCount="${sheet.cols.length}">${sheet.cols.map((c) => `<brk id="${c}" max="1048575" man="1"/>`).join("")}</colBreaks>`;
-  return { before, after };
+  return { before, after, margins, fit };
 }
 
 const OPERATOR: Record<string, string> = { ne: "notEqual", gt: "greaterThan", ge: "greaterThanOrEqual", lt: "lessThan", le: "lessThanOrEqual" };
@@ -267,13 +281,15 @@ export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uin
     const mine = info.sheets.find((x) => x.name === s.name);
     const file = z.files.get(s.path);
     if (!file) return;
-    const { before, after } = sheetPieces(mine, info.options);
+    const { before, after, margins: marginsXml, fit } = sheetPieces(mine, info.options);
     const tab = /^#[0-9a-fA-F]{6}$/.test(info.tabColors?.[index] ?? "") ? `<tabColor rgb="FF${info.tabColors![index]!.slice(1).toUpperCase()}"/>` : "";
-    if (tab) {
+    if (tab || fit) {
       let xml = textOf(file);
-      xml = xml.replace(/<sheetPr\b[^>]*\/>/, (m) => `${m.slice(0, -2)}>${tab}</sheetPr>`);
-      if (!/<sheetPr\b/.test(xml)) xml = xml.replace(/(<worksheet\b[^>]*>)/, `$1<sheetPr>${tab}</sheetPr>`);
-      else if (!xml.includes(tab)) xml = xml.replace(/(<sheetPr\b[^>]*>)(?!<tabColor)/, `$1${tab}`);
+      xml = xml.replace(/<sheetPr\b[^>]*\/>/, (m) => `${m.slice(0, -2)}></sheetPr>`);
+      if (!/<sheetPr\b/.test(xml)) xml = xml.replace(/(<worksheet\b[^>]*>)/, `$1<sheetPr></sheetPr>`);
+      xml = xml.replace(/<tabColor\b[^>]*\/>/, "").replace(/<pageSetUpPr\b[^>]*\/>/, "");
+      // the order inside sheetPr is: tabColor, outlinePr, pageSetUpPr
+      xml = xml.replace(/(<sheetPr\b[^>]*>)/, `$1${tab}`).replace("</sheetPr>", `${fit}</sheetPr>`);
       z.files.set(s.path, bytesOf(xml));
       changed = true;
     }
@@ -284,23 +300,24 @@ export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uin
       z.files.set(s.path, bytesOf(xml));
       changed = true;
     }
-    if (before || after) {
+    if (before || after || marginsXml) {
       let xml = textOf(z.files.get(s.path) ?? file);
       for (const t of ["printOptions", "pageSetup", "headerFooter", "rowBreaks", "colBreaks"]) xml = strip(xml, t);
       const margins = /<pageMargins\b[^>]*\/>/.exec(xml);
       if (margins) {
-        xml = xml.replace(margins[0], `${before}${margins[0]}${after}`);
+        xml = xml.replace(margins[0], `${before}${marginsXml || margins[0]}${after}`);
       } else {
         const spot = /<(drawing|legacyDrawing|legacyDrawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)\b|<\/worksheet>/.exec(xml);
-        if (spot) xml = xml.slice(0, spot.index) + before + (after ? `<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>${after}` : "") + xml.slice(spot.index);
+        if (spot) xml = xml.slice(0, spot.index) + before + (after || marginsXml ? marginsXml || '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>' : "") + after + xml.slice(spot.index);
       }
       z.files.set(s.path, bytesOf(xml));
       changed = true;
     }
+    if (mine?.page?.titleRow) names.push(`<definedName name="_xlnm.Print_Titles" localSheetId="${index}">${esc(`'${s.name.replace(/'/g, "''")}'!$1:$1`)}</definedName>`);
     if (mine?.area) names.push(`<definedName name="_xlnm.Print_Area" localSheetId="${index}">${esc(refOf(s.name, mine.area))}</definedName>`);
   });
   if (names.length) {
-    workbook = workbook.replace(/<definedName\b[^>]*name="_xlnm\.Print_Area"[^>]*>[\s\S]*?<\/definedName>/g, "");
+    workbook = workbook.replace(/<definedName\b[^>]*name="_xlnm\.Print_(Area|Titles)"[^>]*>[\s\S]*?<\/definedName>/g, "");
     if (/<definedNames>/.test(workbook)) workbook = workbook.replace("<definedNames>", `<definedNames>${names.join("")}`);
     else if (/<definedNames\s*\/>/.test(workbook)) workbook = workbook.replace(/<definedNames\s*\/>/, `<definedNames>${names.join("")}</definedNames>`);
     else workbook = workbook.replace("</sheets>", `</sheets><definedNames>${names.join("")}</definedNames>`);
@@ -322,7 +339,14 @@ export async function readPrint(xlsx: Uint8Array): Promise<ReadPrint> {
     const workbook = textOf(wbBytes);
     const sheets = sheetFiles(workbook, textOf(relBytes));
     const areas = new Map<number, Range>();
+    const titles = new Map<number, boolean>();
     for (const m of workbook.matchAll(/<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/g)) {
+      if (attr(m[1], "name") === "_xlnm.Print_Titles") {
+        const tid = Number(attr(m[1], "localSheetId"));
+        // only "the first row repeats" can be shown here; other title rows are left out
+        if (Number.isInteger(tid)) titles.set(tid, /!\$?1:\$?1(?:,|$)/.test(unesc(m[2])));
+        continue;
+      }
       if (attr(m[1], "name") !== "_xlnm.Print_Area") continue;
       const id = Number(attr(m[1], "localSheetId"));
       const a = parseArea(unesc(m[2]));
@@ -349,7 +373,33 @@ export async function readPrint(xlsx: Uint8Array): Promise<ReadPrint> {
         const paper = CODE_PAPER.get(Number(attr(setup, "paperSize")));
         if (paper) page.paper = paper;
       }
-      if (/<printOptions\b[^>]*gridLines="(1|true)"/.test(xml)) page.gridlines = true;
+      const po = /<printOptions\b[^>]*>/.exec(xml)?.[0] ?? "";
+      if (/gridLines="(1|true)"/.test(po)) page.gridlines = true;
+      if (/headings="(1|true)"/.test(po)) page.headings = true;
+      if (/horizontalCentered="(1|true)"/.test(po)) page.centre = true;
+      if (titles.has(index)) page.titleRow = titles.get(index);
+      const pm = /<pageMargins\b[^>]*>/.exec(xml)?.[0];
+      if (pm) {
+        const lr = Number(attr(pm, "left"));
+        const tb = Number(attr(pm, "top"));
+        let best: Margins | null = null;
+        let dist = Infinity;
+        for (const [k, v] of Object.entries(MARGIN_IN) as [Margins, { lr: number; tb: number }][]) {
+          const dd = Math.abs(v.lr - lr) + Math.abs(v.tb - tb);
+          if (dd < dist) [best, dist] = [k, dd];
+        }
+        // Excel's usual margins are the default here; narrow or wide ones (or close to them) are taken over, others keep the default
+        if (best && best !== "normal" && dist < 0.15) page.margins = best;
+      }
+      if (setup) {
+        const sc = Number(attr(setup, "scale"));
+        const fitPage = /<pageSetUpPr\b[^>]*fitToPage="(1|true)"/.test(xml);
+        let mode: ScaleMode | null = null;
+        if (fitPage) mode = Number(attr(setup, "fitToHeight") ?? "1") === 0 ? "width" : "page";
+        else if (sc && sc !== 100) mode = "percent";
+        if (mode) page.scaleMode = mode;
+        if (mode === "percent") page.percent = Math.min(400, Math.max(10, sc));
+      }
       const hf = /<headerFooter\b[^>]*>([\s\S]*?)<\/headerFooter>/.exec(xml)?.[1];
       if (hf) {
         const h = /<oddHeader>([\s\S]*?)<\/oddHeader>/.exec(hf)?.[1];

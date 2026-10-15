@@ -1086,6 +1086,8 @@ test("each sheet keeps its own paper, direction and header text, in the file too
   await tab("Sheet1").click();
   await page.keyboard.press("Control+p");
   await dlg.locator("select").nth(2).selectOption("landscape");
+  await dlg.locator("select").nth(3).selectOption("narrow");
+  await dlg.locator("select").nth(4).selectOption("page");
   await dlg.locator("summary").click();
   await dlg.getByLabel("Header, left").fill("First");
   await page.getByRole("button", { name: "Close" }).click();
@@ -1119,6 +1121,8 @@ test("each sheet keeps its own paper, direction and header text, in the file too
   const z = await readZip(new Uint8Array(bytes));
   expect(textOf(z.files.get("xl/worksheets/sheet1.xml")!)).toContain('orientation="landscape"');
   expect(textOf(z.files.get("xl/worksheets/sheet1.xml")!)).toContain("<oddHeader>&amp;LFirst</oddHeader>");
+  expect(textOf(z.files.get("xl/worksheets/sheet1.xml")!)).toContain('<pageMargins left="0.25"');
+  expect(textOf(z.files.get("xl/worksheets/sheet1.xml")!)).toContain('fitToWidth="1" fitToHeight="1"');
   expect(textOf(z.files.get("xl/worksheets/sheet2.xml")!)).toContain('paperSize="5"');
   expect(textOf(z.files.get("xl/worksheets/sheet2.xml")!)).not.toContain("oddHeader");
 
@@ -1129,6 +1133,8 @@ test("each sheet keeps its own paper, direction and header text, in the file too
   await expect(page.locator("#status")).toContainText("Opened two.xlsx");
   await page.keyboard.press("Control+p");
   await expect(dlg.locator("select").nth(2)).toHaveValue("landscape");
+  await expect(dlg.locator("select").nth(3)).toHaveValue("narrow");
+  await expect(dlg.locator("select").nth(4)).toHaveValue("page");
   await page.getByRole("button", { name: "Close" }).click();
   await tab("Sheet2").click();
   await page.keyboard.press("Control+p");

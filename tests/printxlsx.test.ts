@@ -134,3 +134,37 @@ describe("filters in a file", () => {
     expect((await readPrint(out)).filters).toEqual([{ sheet: 0, range: { r0: 0, c0: 0, r1: 1, c1: 0 }, columns: [[0, { values: ["x"] }]] }]);
   });
 });
+
+describe("margins, scale, headings, centring and title row in a file", () => {
+  const sheets = (page: NonNullable<PrintInfo["sheets"][number]["page"]>): PrintInfo => ({ sheets: [{ name: "Sheet1", area: null, rows: [], cols: [], page }], options: { ...look } });
+  const make = async (info: PrintInfo) => {
+    const m = new Model("Book", "en", "UTC", "en");
+    m.setUserInput(0, 1, 1, "a");
+    const out = await writePrint(m.toXlsx(), info);
+    expect(Model.fromXlsx(out, "Book", "en", "UTC", "en").getFormattedCellValue(0, 1, 1)).toBe("a"); // the engine still opens it
+    return out;
+  };
+  it("fit to the width of a page", async () => {
+    const out = await make(sheets({ ...look, margins: "narrow", scaleMode: "width", headings: true, centre: true, titleRow: true }));
+    const z = await readZip(out);
+    const xml = textOf(z.files.get("xl/worksheets/sheet1.xml")!);
+    expect(xml).toContain('<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>');
+    expect(xml).toContain('fitToWidth="1" fitToHeight="0"');
+    expect(xml).toContain('<pageMargins left="0.25" right="0.25" top="0.75" bottom="0.75"');
+    expect(xml).toContain('horizontalCentered="1" headings="1"');
+    expect(textOf(z.files.get("xl/workbook.xml")!)).toContain("_xlnm.Print_Titles");
+    const read = (await readPrint(out)).sheets[0].page!;
+    expect(read).toMatchObject({ margins: "narrow", scaleMode: "width", headings: true, centre: true, titleRow: true });
+  });
+  it("a percentage, and the whole sheet on one page", async () => {
+    const pct = (await readPrint(await make(sheets({ ...look, scaleMode: "percent", percent: 80 })))).sheets[0].page!;
+    expect(pct).toMatchObject({ scaleMode: "percent", percent: 80 });
+    const one = (await readPrint(await make(sheets({ ...look, scaleMode: "page" })))).sheets[0].page!;
+    expect(one.scaleMode).toBe("page");
+  });
+  it("leave margins alone when none are chosen, and do not invent any when reading a plain file", async () => {
+    const out = await make(sheets({ ...look, orientation: "landscape" }));
+    expect(textOf((await readZip(out)).files.get("xl/worksheets/sheet1.xml")!)).toContain('<pageMargins left="0.7"');
+    expect((await readPrint(out)).sheets[0].page).not.toHaveProperty("margins");
+  });
+});
