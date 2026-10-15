@@ -23,6 +23,7 @@ import {
   placeOnPage,
   totalOf,
 } from "./paging";
+import { type PictureLook, drawPicture, hasLook, turnedSize } from "./picdraw";
 import { type Range, colName, rangeName } from "./refs";
 import { changeSetup, setPage, setupOf } from "./printsetup";
 import type { PrintInfo, ReadPrint } from "./printxlsx";
@@ -68,6 +69,26 @@ interface Job {
 const PRINT_COLORS: ChartColors = { bg: "#ffffff", text: "#222222", grid: "#d9d9d9", accent: "#4472c4" };
 const MIN_CHART_PX = 80;
 const MIN_PICTURE_PX = 8;
+
+/** A cropped or turned picture as a PNG that is big enough to hold it turned, with its place (the middle stays where it was). */
+async function turnedPicture(bytes: Uint8Array, look: PictureLook, box: { x: number; y: number; w: number; h: number }): Promise<{ x: number; y: number; w: number; h: number; src: string } | null> {
+  try {
+    const bmp = await createImageBitmap(new Blob([bytes as BlobPart]));
+    const big = turnedSize(look, box.w, box.h);
+    const k = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(big.w * k));
+    canvas.height = Math.max(1, Math.round(big.h * k));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.scale(k, k);
+    drawPicture(ctx, bmp, look, (big.w - box.w) / 2, (big.h - box.h) / 2, box.w, box.h);
+    bmp.close();
+    return { x: box.x - (big.w - box.w) / 2, y: box.y - (big.h - box.h) / 2, w: big.w, h: big.h, src: canvas.toDataURL("image/png") };
+  } catch {
+    return null;
+  }
+}
 
 /** A chart as a picture, drawn the same way as on the screen (twice as sharp, for paper). */
 function chartImage(def: Parameters<typeof drawChart>[1], data: Parameters<typeof drawChart>[2], w: number, h: number): string {
@@ -187,6 +208,14 @@ async function loadJob(ctx: PrintContext, sheet: number, wanted: Range | null): 
     const info = pics[i];
     const box = floatBox(info, colStart, rowTop, MIN_PICTURE_PX);
     const bytes = await engine.pictureData(sheet, i);
+    if (hasLook(info)) {
+      // cropped or turned: drawn here, so that the printed picture shows what the screen shows
+      const turned = await turnedPicture(bytes, info, box);
+      if (turned) {
+        floats.push({ ...turned, alt: info.description || info.name });
+        continue;
+      }
+    }
     floats.push({ ...box, src: await dataUrl(bytes, `image/${info.format}`), alt: info.description || info.name });
   }
   return { sheet, name: ctx.sheets()[sheet]?.name ?? "", r0: r.r0, c0: r.c0, block, rows: rowsShown, cols: colsShown, rowH, colW, merges: lay.merges, tables: tableRects, floats, colStart, rowTop, breakRows: breakIndexes(setupOf(ctx.sheets()[sheet]?.name ?? "").rows, rowsShown), breakCols: breakIndexes(setupOf(ctx.sheets()[sheet]?.name ?? "").cols, colsShown) };

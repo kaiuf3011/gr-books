@@ -1,3 +1,4 @@
+import type { PictureLook } from "./picdraw";
 // Notes, links and pictures: what the engine keeps, and the checks of what a link may point at (no screen, no engine here).
 export interface Note {
   cellRef: string;
@@ -27,7 +28,7 @@ export interface Anchor {
   toRowOff: number;
 }
 
-export interface PictureInfo extends Anchor {
+export interface PictureInfo extends Anchor, PictureLook {
   name: string;
   description: string;
   format: "png" | "jpeg" | "gif";

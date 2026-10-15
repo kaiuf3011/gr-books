@@ -1681,15 +1681,8 @@ index dea9c2c..1d972a8 100644
          }
          let text = match self.get_string(&args[0], cell) {
 diff --git a/base/src/language/language.bin b/base/src/language/language.bin
-index b2ab0aa9dc24cf18f73d7b3b069d21a0e295f558..436a55c3e5d037f73afcdcfe88fa5d6a9cec9ac0 100644
-GIT binary patch
-delta 122
-zcmZ3slX2QE#tqA23Ycb;vpc%G2f4aChQMf7M=(DKLcxR?I5~Ovg*_qzT!VZ({k#zj
-rPoPMcr=N4EkH3$nt6w}=Cd4%&#MRl~$H&!O52PT(H8>>H(Z>}4?Smul
-
-delta 9
-QcmbQXi*eab#tqA202X5eWB>pF
-
+index b2ab0aa..436a55c 100644
+Binary files a/base/src/language/language.bin and b/base/src/language/language.bin differ
 diff --git a/base/src/language/mod.rs b/base/src/language/mod.rs
 index 2da9c78..726f976 100644
 --- a/base/src/language/mod.rs
@@ -2568,10 +2561,10 @@ index 0000000..f3af35c
 +}
 diff --git a/base/src/test/user_model/test_objects.rs b/base/src/test/user_model/test_objects.rs
 new file mode 100644
-index 0000000..349bcbb
+index 0000000..8715fec
 --- /dev/null
 +++ b/base/src/test/user_model/test_objects.rs
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,135 @@
 +#![allow(clippy::unwrap_used)]
 +use crate::test::util::new_empty_model;
 +use crate::types::{Hyperlink, Picture};
@@ -2601,6 +2594,11 @@ index 0000000..349bcbb
 +        to_row: 8,
 +        to_col_off: 0,
 +        to_row_off: 0,
++        crop_left: 0,
++        crop_top: 0,
++        crop_right: 0,
++        crop_bottom: 0,
++        rotation: 0,
 +    }
 +}
 +
@@ -3224,7 +3222,7 @@ index 0000000..54bc3d7
 +    assert_eq!(back.tables(0).unwrap(), m.tables(0).unwrap());
 +}
 diff --git a/base/src/types.rs b/base/src/types.rs
-index 9531885..442716b 100644
+index 9531885..42d0af2 100644
 --- a/base/src/types.rs
 +++ b/base/src/types.rs
 @@ -199,6 +199,121 @@ pub struct Worksheet {
@@ -3349,7 +3347,7 @@ index 9531885..442716b 100644
  }
  
  /// Internal representation of Excel's sheet_data
-@@ -340,16 +455,63 @@ impl Default for Cell {
+@@ -340,16 +455,75 @@ impl Default for Cell {
      }
  }
  
@@ -3406,6 +3404,18 @@ index 9531885..442716b 100644
 +    pub to_col_off: i32,
 +    #[serde(default)]
 +    pub to_row_off: i32,
++    /// How much of each side is cut off, in thousandths of a percent (100000 = all of the picture's width or height), like `srcRect`.
++    #[serde(default)]
++    pub crop_left: i32,
++    #[serde(default)]
++    pub crop_top: i32,
++    #[serde(default)]
++    pub crop_right: i32,
++    #[serde(default)]
++    pub crop_bottom: i32,
++    /// The turn clockwise in sixty-thousandths of a degree, like `rot`.
++    #[serde(default)]
++    pub rotation: i32,
 +}
 +
  // ECMA-376-1:2016 section 18.5.1.2
@@ -3415,7 +3425,7 @@ index 9531885..442716b 100644
  pub struct Table {
      pub name: String,
      pub display_name: String,
-@@ -362,12 +524,17 @@ pub struct Table {
+@@ -362,12 +536,17 @@ pub struct Table {
      pub totals_row_dxf_id: Option<u32>,
      pub columns: Vec<TableColumn>,
      pub style_info: TableStyleInfo,
@@ -3434,7 +3444,7 @@ index 9531885..442716b 100644
  pub struct TableColumn {
      pub id: u32,
      pub name: String,
-@@ -392,7 +559,8 @@ impl Default for TableColumn {
+@@ -392,7 +571,8 @@ impl Default for TableColumn {
      }
  }
  
@@ -3444,7 +3454,7 @@ index 9531885..442716b 100644
  pub struct TableStyleInfo {
      pub name: Option<String>,
      pub show_first_column: bool,
-@@ -760,6 +928,51 @@ pub enum BorderStyle {
+@@ -760,6 +940,51 @@ pub enum BorderStyle {
      MediumDashed,
      MediumDashDotDot,
      MediumDashDot,
@@ -3496,7 +3506,7 @@ index 9531885..442716b 100644
  }
  
  impl Display for BorderStyle {
-@@ -774,6 +987,10 @@ impl Display for BorderStyle {
+@@ -774,6 +999,10 @@ impl Display for BorderStyle {
              BorderStyle::Medium => write!(formatter, "medium"),
              BorderStyle::Double => write!(formatter, "double"),
              BorderStyle::Dotted => write!(formatter, "dotted"),
@@ -3507,7 +3517,7 @@ index 9531885..442716b 100644
          }
      }
  }
-@@ -898,3 +1115,121 @@ mod test {
+@@ -898,3 +1127,121 @@ mod test {
          assert!(!is_valid_hex_color("#ffffff00")); // with alpha channel
      }
  }
@@ -5811,10 +5821,10 @@ index 947dca8..0a7565c 100644
  wasm-bindgen = "0.2.100"
  serde-wasm-bindgen = "0.4"
 diff --git a/bindings/wasm/src/lib.rs b/bindings/wasm/src/lib.rs
-index 5ebb716..9a0e18d 100644
+index 5ebb716..572ac4c 100644
 --- a/bindings/wasm/src/lib.rs
 +++ b/bindings/wasm/src/lib.rs
-@@ -113,6 +113,113 @@ fn leak_str(s: &str) -> &'static str {
+@@ -113,6 +113,118 @@ fn leak_str(s: &str) -> &'static str {
      Box::leak(s.to_owned().into_boxed_str())
  }
  
@@ -5909,6 +5919,11 @@ index 5ebb716..9a0e18d 100644
 +    to_row: i32,
 +    to_col_off: i32,
 +    to_row_off: i32,
++    crop_left: i32,
++    crop_top: i32,
++    crop_right: i32,
++    crop_bottom: i32,
++    rotation: i32,
 +    size: u32,
 +    key: u32,
 +}
@@ -5928,7 +5943,7 @@ index 5ebb716..9a0e18d 100644
  #[wasm_bindgen]
  pub struct Model {
      model: BaseModel<'static>,
-@@ -136,6 +243,164 @@ impl Model {
+@@ -136,6 +248,164 @@ impl Model {
          Ok(Model { model })
      }
  
@@ -6093,7 +6108,7 @@ index 5ebb716..9a0e18d 100644
      pub fn from_bytes(bytes: &[u8], language_id: &str) -> Result<Model, JsError> {
          let language_id = leak_str(language_id);
          let model = BaseModel::from_bytes(bytes, language_id).map_err(to_js_error)?;
-@@ -898,6 +1163,485 @@ impl Model {
+@@ -898,6 +1168,490 @@ impl Model {
              .map_err(|e| to_js_error(e.to_string()))
      }
  
@@ -6482,6 +6497,11 @@ index 5ebb716..9a0e18d 100644
 +                to_row: p.to_row,
 +                to_col_off: p.to_col_off,
 +                to_row_off: p.to_row_off,
++                crop_left: p.crop_left,
++                crop_top: p.crop_top,
++                crop_right: p.crop_right,
++                crop_bottom: p.crop_bottom,
++                rotation: p.rotation,
 +                size: p.data.len() as u32,
 +                key: fingerprint(&p.data),
 +            })
@@ -6579,7 +6599,7 @@ index 5ebb716..9a0e18d 100644
      #[wasm_bindgen(js_name = "pasteCsvText")]
      pub fn paste_csv_string(
          &mut self,
-@@ -1252,3 +1996,45 @@ impl Model {
+@@ -1252,3 +2006,45 @@ impl Model {
          self.model.move_sheet(sheet, new_index).map_err(to_js_error)
      }
  }
@@ -7075,10 +7095,10 @@ index c3277f0..155ca69 100644
  }
 diff --git a/xlsx/src/export/objects.rs b/xlsx/src/export/objects.rs
 new file mode 100644
-index 0000000..083499b
+index 0000000..b2babb4
 --- /dev/null
 +++ b/xlsx/src/export/objects.rs
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,200 @@
 +//! Links, notes and pictures as files spell them, and the numbering of the relationships of a sheet.
 +
 +use ironcalc_base::types::{Hyperlink, Picture, Worksheet};
@@ -7253,12 +7273,18 @@ index 0000000..083499b
 +
 +/// A picture as a drawing anchor. `rid` is its relationship in the drawing's rels, `id` its number in the drawing.
 +pub(crate) fn picture_anchor(p: &Picture, rid: usize, id: usize) -> String {
++    let src_rect = if p.crop_left != 0 || p.crop_top != 0 || p.crop_right != 0 || p.crop_bottom != 0 {
++        format!("<a:srcRect l=\"{}\" t=\"{}\" r=\"{}\" b=\"{}\"/>", p.crop_left, p.crop_top, p.crop_right, p.crop_bottom)
++    } else {
++        String::new()
++    };
++    let rot = if p.rotation != 0 { format!(" rot=\"{}\"", p.rotation) } else { String::new() };
 +    format!(
 +        "<xdr:twoCellAnchor editAs=\"oneCell\"><xdr:from><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:from>\
 +<xdr:to><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:to>\
 +<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"{}\" descr=\"{}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr>\
-+<xdr:blipFill><a:blip xmlns:r=\"{OFFICE_REL}\" r:embed=\"rId{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>\
-+<xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>",
++<xdr:blipFill><a:blip xmlns:r=\"{OFFICE_REL}\" r:embed=\"rId{rid}\"/>{src_rect}<a:stretch><a:fillRect/></a:stretch></xdr:blipFill>\
++<xdr:spPr><a:xfrm{rot}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>",
 +        p.from_col, p.from_col_off, p.from_row, p.from_row_off, p.to_col, p.to_col_off, p.to_row, p.to_row_off,
 +        escape_xml(&p.name),
 +        escape_xml(&p.description)
@@ -7809,10 +7835,10 @@ index c8efa3e..3346096 100644
 +}
 diff --git a/xlsx/src/import/objects.rs b/xlsx/src/import/objects.rs
 new file mode 100644
-index 0000000..6f31a19
+index 0000000..d06a272
 --- /dev/null
 +++ b/xlsx/src/import/objects.rs
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,165 @@
 +//! Links and pictures of a worksheet: the `<hyperlinks>` of the sheet, and the drawing part with its images.
 +
 +use std::io::Read;
@@ -7938,6 +7964,23 @@ index 0000000..6f31a19
 +                continue;
 +            };
 +            let props = pic.descendants().find(|n| n.has_tag_name("cNvPr"));
++            // what Excel cut off the sides (srcRect) and how far it turned the picture (rot)
++            let side = |name: &str| -> i32 {
++                pic.descendants()
++                    .find(|n| n.has_tag_name("srcRect"))
++                    .and_then(|n| n.attribute(name))
++                    .and_then(|v| v.parse::<i32>().ok())
++                    .unwrap_or(0)
++                    .clamp(0, 100000)
++            };
++            let crop = (side("l"), side("t"), side("r"), side("b"));
++            let rotation = pic
++                .descendants()
++                .find(|n| n.has_tag_name("xfrm"))
++                .and_then(|n| n.attribute("rot"))
++                .and_then(|v| v.parse::<i64>().ok())
++                .map(|v| v.rem_euclid(21_600_000) as i32)
++                .unwrap_or(0);
 +            out.push(Picture {
 +                name: props.and_then(|n| n.attribute("name")).unwrap_or("Picture").to_string(),
 +                description: props.and_then(|n| n.attribute("descr")).unwrap_or_default().to_string(),
@@ -7951,6 +7994,11 @@ index 0000000..6f31a19
 +                to_row: to_row.max(from_row),
 +                to_col_off,
 +                to_row_off,
++                crop_left: crop.0,
++                crop_top: crop.1,
++                crop_right: crop.2,
++                crop_bottom: crop.3,
++                rotation,
 +            });
 +        }
 +    }
@@ -8424,10 +8472,10 @@ index 0000000..82babe6
 +}
 diff --git a/xlsx/tests/test_objects.rs b/xlsx/tests/test_objects.rs
 new file mode 100644
-index 0000000..2680923
+index 0000000..864f5c3
 --- /dev/null
 +++ b/xlsx/tests/test_objects.rs
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,208 @@
 +#![allow(clippy::unwrap_used)]
 +#![allow(clippy::panic)]
 +
@@ -8469,6 +8517,11 @@ index 0000000..2680923
 +        to_row: 8,
 +        to_col_off: 300,
 +        to_row_off: 400,
++        crop_left: 10000,
++        crop_top: 0,
++        crop_right: 25000,
++        crop_bottom: 5000,
++        rotation: 5400000,
 +    }
 +}
 +

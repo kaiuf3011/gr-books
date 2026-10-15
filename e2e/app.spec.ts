@@ -1142,3 +1142,38 @@ test("each sheet keeps its own paper, direction and header text, in the file too
   await expect(dlg.locator("select").nth(2)).toHaveValue("portrait");
   expect(problems).toEqual([]);
 });
+
+test("a picture's crop and rotation from Excel are kept when the file is saved again, and drawn when printed", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await goTo(page, "E6");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await page.locator("#pic-input").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator("#status")).toContainText("Picture added");
+  const [first] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const z = await readZip(new Uint8Array(readFileSync((await first.path())!)));
+  const drawing = "xl/drawings/drawing1.xml";
+  let xml = textOf(z.files.get(drawing)!);
+  expect(xml).not.toContain("srcRect");
+  // as Excel writes a picture that was cropped on the left and right and turned a quarter
+  xml = xml.replace("<a:stretch>", '<a:srcRect l="10000" t="5000" r="25000" b="0"/><a:stretch>').replace(/<a:xfrm(?=[ >])/, '<a:xfrm rot="5400000"');
+  z.files.set(drawing, new TextEncoder().encode(xml));
+  const odd = Buffer.from(await writeZip(z));
+
+  await page.reload();
+  await expect(page.locator("#status")).toContainText("Ready");
+  await page.locator("#file-input").setInputFiles({ name: "crop.xlsx", mimeType: "application/octet-stream", buffer: odd });
+  await expect(page.locator("#status")).toContainText("Opened crop.xlsx");
+  const [again] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const back = textOf((await readZip(new Uint8Array(readFileSync((await again.path())!)))).files.get(drawing)!);
+  expect(back).toContain('<a:srcRect l="10000" t="5000" r="25000" b="0"/>');
+  expect(back).toContain('<a:xfrm rot="5400000">');
+
+  // printing draws it cropped and turned, in a picture of its own
+  await page.keyboard.press("Control+p");
+  const dlg = page.locator("dialog.print-dialog");
+  await expect(dlg.locator(".pp-float")).toHaveCount(1);
+  expect(await dlg.locator(".pp-float").getAttribute("src")).toMatch(/^data:image\/png/);
+  expect(problems).toEqual([]);
+});

@@ -1,5 +1,6 @@
 // The grid: draws only the cells in view on a canvas, so a million rows scroll smoothly. Native scrollbars come
 // from a scroller element whose content has the full size of the sheet.
+import { drawPicture, sourceRect } from "./picdraw";
 import { type ChartDef, type ChartColors, type SeriesData, drawChart } from "./chartdraw";
 import type { Block, Deco, Engine, Kind, Look, TableInfo } from "./engine";
 import type { Anchor, Link, Note, PictureInfo } from "./extras";
@@ -774,7 +775,7 @@ export class Grid {
     this.pictures.forEach((pic, i) => {
       const box = visible(pic.info);
       if (!box) return;
-      if (pic.bitmap) ctx.drawImage(pic.bitmap, box.x, box.y, box.w, box.h);
+      if (pic.bitmap) drawPicture(ctx, pic.bitmap, pic.info, box.x, box.y, box.w, box.h);
       else {
         ctx.fillStyle = p.header;
         ctx.fillRect(box.x, box.y, box.w, box.h);
@@ -970,7 +971,8 @@ export class Grid {
       const pic = d.ref.kind === "picture" ? this.pictures[d.ref.index] : null;
       if (pic?.bitmap && d.mode === "size") {
         // a picture keeps its shape
-        const ratio = pic.bitmap.height / pic.bitmap.width;
+        const src = sourceRect(pic.info, pic.bitmap.width, pic.bitmap.height);
+        const ratio = src.sh / src.sw;
         w = Math.max(30, b.w + dx);
         hgt = Math.max(30, w * ratio);
       }
