@@ -11,6 +11,8 @@ export interface Cond {
 export interface Criteria {
   values?: string[];
   cond?: Cond;
+  /** A rule of another kind from an Excel file (top 10, by colour, by date…): kept and written back as it was, but not applied here. */
+  raw?: string;
 }
 
 export const COND_LABELS: [CondOp, string][] = [

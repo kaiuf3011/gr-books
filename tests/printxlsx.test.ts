@@ -123,6 +123,19 @@ describe("filters in a file", () => {
     const f = { sheet: 0, range: { r0: 0, c0: 0, r1: 3, c1: 11 }, columns: all };
     expect(parseAutoFilter(autoFilterXml(f), 0)).toEqual(f);
   });
+  it("keep rules of other kinds as Excel wrote them (top 10, dates, an OR of two conditions) and write them back", () => {
+    const src = '<autoFilter ref="A1:D9"><filterColumn colId="0"><top10 top="1" percent="0" val="3"/></filterColumn>' +
+      '<filterColumn colId="1"><dynamicFilter type="thisMonth"/></filterColumn>' +
+      '<filterColumn colId="2"><customFilters><customFilter operator="lessThan" val="2"/><customFilter operator="greaterThan" val="8"/></customFilters></filterColumn>' +
+      '<filterColumn colId="3"><filters><filter val="x"/></filters></filterColumn></autoFilter>';
+    const f = parseAutoFilter(src, 0)!;
+    expect(f.columns.map(([c, k]) => [c, Object.keys(k)])).toEqual([[0, ["raw"]], [1, ["raw"]], [2, ["raw"]], [3, ["values"]]]);
+    const out = autoFilterXml(f);
+    expect(out).toContain('<top10 top="1" percent="0" val="3"/>');
+    expect(out).toContain('<dynamicFilter type="thisMonth"/>');
+    expect(out).toContain('<customFilter operator="greaterThan" val="8"/>');
+    expect(parseAutoFilter(out, 0)).toEqual(f);
+  });
   it("go into a real file, which the engine still opens", async () => {
     const m = new Model("Book", "en", "UTC", "en");
     m.setUserInput(0, 1, 1, "Name");

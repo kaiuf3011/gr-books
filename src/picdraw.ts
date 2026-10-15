@@ -7,9 +7,12 @@ export interface PictureLook {
   cropBottom?: number;
   /** Sixty-thousandths of a degree, clockwise. */
   rotation?: number;
+  /** Mirrored (before it is turned). */
+  flipH?: boolean;
+  flipV?: boolean;
 }
 
-export const hasLook = (p: PictureLook): boolean => !!(p.cropLeft || p.cropTop || p.cropRight || p.cropBottom || p.rotation);
+export const hasLook = (p: PictureLook): boolean => !!(p.cropLeft || p.cropTop || p.cropRight || p.cropBottom || p.rotation || p.flipH || p.flipV);
 
 /** The part of the image that shows, in image pixels. */
 export function sourceRect(p: PictureLook, iw: number, ih: number): { sx: number; sy: number; sw: number; sh: number } {
@@ -27,13 +30,14 @@ export const radians = (p: PictureLook): number => (((p.rotation ?? 0) / 60000) 
 export function drawPicture(ctx: CanvasRenderingContext2D, img: ImageBitmap | HTMLCanvasElement, look: PictureLook, x: number, y: number, w: number, h: number): void {
   const s = sourceRect(look, img.width, img.height);
   const a = radians(look);
-  if (!a) {
+  if (!a && !look.flipH && !look.flipV) {
     ctx.drawImage(img, s.sx, s.sy, s.sw, s.sh, x, y, w, h);
     return;
   }
   ctx.save();
   ctx.translate(x + w / 2, y + h / 2);
   ctx.rotate(a);
+  ctx.scale(look.flipH ? -1 : 1, look.flipV ? -1 : 1);
   ctx.drawImage(img, s.sx, s.sy, s.sw, s.sh, -w / 2, -h / 2, w, h);
   ctx.restore();
 }

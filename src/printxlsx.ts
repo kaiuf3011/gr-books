@@ -193,6 +193,7 @@ export function autoFilterXml(f: SheetFilter): string {
         const blank = k.values.includes(BLANK);
         inner = `<filters${blank ? ' blank="1"' : ""}>${k.values.filter((v) => v !== BLANK).map((v) => `<filter val="${esc(v)}"/>`).join("")}</filters>`;
       }
+      if (!inner && k.raw) inner = k.raw;
       return inner ? `<filterColumn colId="${c - f.range.c0}">${inner}</filterColumn>` : "";
     })
     .join("");
@@ -225,10 +226,10 @@ function parseColumn(body: string): Criteria | null {
     const blank = attr(fl[1], "blank") === "1" || attr(fl[1], "blank") === "true";
     if (!vals.length && blank) return { cond: { op: "blank", a: "" } };
     if (vals.length || blank) return { values: blank ? [...vals, BLANK] : vals };
-    return null;
+    return body.trim() ? { raw: body } : null;
   }
   const cf = /<customFilters\b([^>]*?)>([\s\S]*?)<\/customFilters>/.exec(body);
-  if (!cf) return null;
+  if (!cf) return body.trim() ? { raw: body } : null;
   const list = [...cf[2].matchAll(/<customFilter\b[^>]*>/g)].map((x) => ({ op: attr(x[0], "operator") ?? "equal", val: attr(x[0], "val") ?? "" }));
   const one = (f: { op: string; val: string }): Cond | null => {
     const wild = /^(\*)?(.*?)(\*)?$/.exec(f.val)!;
@@ -238,12 +239,13 @@ function parseColumn(body: string): Criteria | null {
     const op = OPERATOR_BACK[f.op];
     return op ? { op, a: f.val } : null;
   };
+  const keep = (): Criteria => ({ raw: body });
   if (list.length === 2 && (attr(cf[1], "and") === "1" || attr(cf[1], "and") === "true") && list[0].op === "greaterThanOrEqual" && list[1].op === "lessThanOrEqual") return { cond: { op: "between", a: list[0].val, b: list[1].val } };
   if (list.length === 1) {
     const c = one(list[0]);
-    return c ? { cond: c } : null;
+    return c ? { cond: c } : keep();
   }
-  return null;
+  return keep();
 }
 
 /** The worksheet parts of the book, in order: its name and the path of its file. */

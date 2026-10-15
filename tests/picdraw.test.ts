@@ -17,5 +17,6 @@ describe("cropped and turned pictures", () => {
     expect(t.h).toBeCloseTo(200);
     expect(hasLook({})).toBe(false);
     expect(hasLook({ rotation: 1 })).toBe(true);
+    expect(hasLook({ flipV: true })).toBe(true);
   });
 });

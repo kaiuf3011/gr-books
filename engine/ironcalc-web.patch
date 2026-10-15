@@ -2561,10 +2561,10 @@ index 0000000..f3af35c
 +}
 diff --git a/base/src/test/user_model/test_objects.rs b/base/src/test/user_model/test_objects.rs
 new file mode 100644
-index 0000000..55a5143
+index 0000000..24a2d39
 --- /dev/null
 +++ b/base/src/test/user_model/test_objects.rs
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,155 @@
 +#![allow(clippy::unwrap_used)]
 +use crate::test::util::new_empty_model;
 +use crate::types::{Hyperlink, Picture};
@@ -2599,6 +2599,8 @@ index 0000000..55a5143
 +        crop_right: 0,
 +        crop_bottom: 0,
 +        rotation: 0,
++        flip_h: false,
++        flip_v: false,
 +    }
 +}
 +
@@ -2705,13 +2707,14 @@ index 0000000..55a5143
 +fn a_picture_is_cropped_and_turned_and_it_can_be_undone() {
 +    let mut m = UserModel::from_model(new_empty_model());
 +    m.add_picture(0, picture()).unwrap();
-+    m.set_picture_look(0, 0, [10_000, 0, 20_000, 5_000], -5_400_000).unwrap();
++    m.set_picture_look(0, 0, [10_000, 0, 20_000, 5_000], -5_400_000, [true, false]).unwrap();
++    assert!(m.pictures(0).unwrap()[0].flip_h && !m.pictures(0).unwrap()[0].flip_v);
 +    let p = &m.pictures(0).unwrap()[0];
 +    assert_eq!((p.crop_left, p.crop_top, p.crop_right, p.crop_bottom), (10_000, 0, 20_000, 5_000));
 +    assert_eq!(p.rotation, 16_200_000);
-+    assert!(m.set_picture_look(0, 0, [60_000, 0, 40_000, 0], 0).is_err());
-+    assert!(m.set_picture_look(0, 0, [-1, 0, 0, 0], 0).is_err());
-+    assert!(m.set_picture_look(0, 3, [0, 0, 0, 0], 0).is_err());
++    assert!(m.set_picture_look(0, 0, [60_000, 0, 40_000, 0], 0, [false, false]).is_err());
++    assert!(m.set_picture_look(0, 0, [-1, 0, 0, 0], 0, [false, false]).is_err());
++    assert!(m.set_picture_look(0, 3, [0, 0, 0, 0], 0, [false, false]).is_err());
 +    m.undo().unwrap();
 +    assert_eq!(m.pictures(0).unwrap()[0].rotation, 0);
 +    m.redo().unwrap();
@@ -3239,7 +3242,7 @@ index 0000000..54bc3d7
 +    assert_eq!(back.tables(0).unwrap(), m.tables(0).unwrap());
 +}
 diff --git a/base/src/types.rs b/base/src/types.rs
-index 9531885..42d0af2 100644
+index 9531885..7c91595 100644
 --- a/base/src/types.rs
 +++ b/base/src/types.rs
 @@ -199,6 +199,121 @@ pub struct Worksheet {
@@ -3364,7 +3367,7 @@ index 9531885..42d0af2 100644
  }
  
  /// Internal representation of Excel's sheet_data
-@@ -340,16 +455,75 @@ impl Default for Cell {
+@@ -340,16 +455,80 @@ impl Default for Cell {
      }
  }
  
@@ -3379,15 +3382,15 @@ index 9531885..42d0af2 100644
 +    #[serde(default)]
      pub author_id: Option<String>,
 +    /// The cell, like "B3".
-     pub cell_ref: String,
- }
- 
++    pub cell_ref: String,
++}
++
 +/// A link on a cell or a range of cells: to an address (`target`) or to a place in the workbook (`location`, like "Sheet2!A1").
 +#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, Clone)]
 +#[serde(rename_all = "camelCase")]
 +pub struct Hyperlink {
 +    /// "B3" or "B3:C5".
-+    pub cell_ref: String,
+     pub cell_ref: String,
 +    #[serde(default)]
 +    pub target: String,
 +    #[serde(default)]
@@ -3433,8 +3436,13 @@ index 9531885..42d0af2 100644
 +    /// The turn clockwise in sixty-thousandths of a degree, like `rot`.
 +    #[serde(default)]
 +    pub rotation: i32,
-+}
-+
++    /// Mirrored across the vertical or horizontal middle (before it is turned), like `flipH` and `flipV`.
++    #[serde(default)]
++    pub flip_h: bool,
++    #[serde(default)]
++    pub flip_v: bool,
+ }
+ 
  // ECMA-376-1:2016 section 18.5.1.2
 -#[derive(Encode, Decode, Debug, PartialEq, Eq, Clone)]
 +#[derive(Serialize, Deserialize, Encode, Decode, Debug, PartialEq, Eq, Clone)]
@@ -3442,7 +3450,7 @@ index 9531885..42d0af2 100644
  pub struct Table {
      pub name: String,
      pub display_name: String,
-@@ -362,12 +536,17 @@ pub struct Table {
+@@ -362,12 +541,17 @@ pub struct Table {
      pub totals_row_dxf_id: Option<u32>,
      pub columns: Vec<TableColumn>,
      pub style_info: TableStyleInfo,
@@ -3461,7 +3469,7 @@ index 9531885..42d0af2 100644
  pub struct TableColumn {
      pub id: u32,
      pub name: String,
-@@ -392,7 +571,8 @@ impl Default for TableColumn {
+@@ -392,7 +576,8 @@ impl Default for TableColumn {
      }
  }
  
@@ -3471,7 +3479,7 @@ index 9531885..42d0af2 100644
  pub struct TableStyleInfo {
      pub name: Option<String>,
      pub show_first_column: bool,
-@@ -760,6 +940,51 @@ pub enum BorderStyle {
+@@ -760,6 +945,51 @@ pub enum BorderStyle {
      MediumDashed,
      MediumDashDotDot,
      MediumDashDot,
@@ -3523,7 +3531,7 @@ index 9531885..42d0af2 100644
  }
  
  impl Display for BorderStyle {
-@@ -774,6 +999,10 @@ impl Display for BorderStyle {
+@@ -774,6 +1004,10 @@ impl Display for BorderStyle {
              BorderStyle::Medium => write!(formatter, "medium"),
              BorderStyle::Double => write!(formatter, "double"),
              BorderStyle::Dotted => write!(formatter, "dotted"),
@@ -3534,7 +3542,7 @@ index 9531885..42d0af2 100644
          }
      }
  }
-@@ -898,3 +1127,121 @@ mod test {
+@@ -898,3 +1132,121 @@ mod test {
          assert!(!is_valid_hex_color("#ffffff00")); // with alpha channel
      }
  }
@@ -4604,10 +4612,10 @@ index 3d36d44..1050029 100644
  
 diff --git a/base/src/user_model/objects.rs b/base/src/user_model/objects.rs
 new file mode 100644
-index 0000000..b176c4e
+index 0000000..9461080
 --- /dev/null
 +++ b/base/src/user_model/objects.rs
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,364 @@
 +//! Notes, links and pictures for a user: adding, changing and removing them (undoable), and keeping them with their cells
 +//! when rows and columns are inserted or deleted.
 +
@@ -4850,7 +4858,7 @@ index 0000000..b176c4e
 +    }
 +
 +    /// Sets how much of each side of a picture is cut off (thousandths of a percent) and how far it is turned (sixty-thousandths of a degree). One undoable step.
-+    pub fn set_picture_look(&mut self, sheet: u32, index: usize, crop: [i32; 4], rotation: i32) -> Result<(), String> {
++    pub fn set_picture_look(&mut self, sheet: u32, index: usize, crop: [i32; 4], rotation: i32, flip: [bool; 2]) -> Result<(), String> {
 +        if crop.iter().any(|c| !(0..=100_000).contains(c)) || crop[0] + crop[2] >= 100_000 || crop[1] + crop[3] >= 100_000 {
 +            return Err("The cut-off parts must leave some of the picture".to_string());
 +        }
@@ -4861,6 +4869,8 @@ index 0000000..b176c4e
 +        p.crop_right = crop[2];
 +        p.crop_bottom = crop[3];
 +        p.rotation = rotation.rem_euclid(21_600_000);
++        p.flip_h = flip[0];
++        p.flip_v = flip[1];
 +        self.replace_pictures(sheet, list)
 +    }
 +
@@ -5853,10 +5863,10 @@ index 947dca8..0a7565c 100644
  wasm-bindgen = "0.2.100"
  serde-wasm-bindgen = "0.4"
 diff --git a/bindings/wasm/src/lib.rs b/bindings/wasm/src/lib.rs
-index 5ebb716..1caac27 100644
+index 5ebb716..7b840f0 100644
 --- a/bindings/wasm/src/lib.rs
 +++ b/bindings/wasm/src/lib.rs
-@@ -113,6 +113,118 @@ fn leak_str(s: &str) -> &'static str {
+@@ -113,6 +113,120 @@ fn leak_str(s: &str) -> &'static str {
      Box::leak(s.to_owned().into_boxed_str())
  }
  
@@ -5956,6 +5966,8 @@ index 5ebb716..1caac27 100644
 +    crop_right: i32,
 +    crop_bottom: i32,
 +    rotation: i32,
++    flip_h: bool,
++    flip_v: bool,
 +    size: u32,
 +    key: u32,
 +}
@@ -5975,7 +5987,7 @@ index 5ebb716..1caac27 100644
  #[wasm_bindgen]
  pub struct Model {
      model: BaseModel<'static>,
-@@ -136,6 +248,164 @@ impl Model {
+@@ -136,6 +250,164 @@ impl Model {
          Ok(Model { model })
      }
  
@@ -6140,7 +6152,7 @@ index 5ebb716..1caac27 100644
      pub fn from_bytes(bytes: &[u8], language_id: &str) -> Result<Model, JsError> {
          let language_id = leak_str(language_id);
          let model = BaseModel::from_bytes(bytes, language_id).map_err(to_js_error)?;
-@@ -898,6 +1168,518 @@ impl Model {
+@@ -898,6 +1170,524 @@ impl Model {
              .map_err(|e| to_js_error(e.to_string()))
      }
  
@@ -6534,6 +6546,8 @@ index 5ebb716..1caac27 100644
 +                crop_right: p.crop_right,
 +                crop_bottom: p.crop_bottom,
 +                rotation: p.rotation,
++                flip_h: p.flip_h,
++                flip_v: p.flip_v,
 +                size: p.data.len() as u32,
 +                key: fingerprint(&p.data),
 +            })
@@ -6598,10 +6612,14 @@ index 5ebb716..1caac27 100644
 +            crop_bottom: i32,
 +            #[serde(default)]
 +            rotation: i32,
++            #[serde(default)]
++            flip_h: bool,
++            #[serde(default)]
++            flip_v: bool,
 +        }
 +        let l: Look = serde_wasm_bindgen::from_value(look).map_err(|e| to_js_error(e.to_string()))?;
 +        self.model
-+            .set_picture_look(sheet, index as usize, [l.crop_left, l.crop_top, l.crop_right, l.crop_bottom], l.rotation)
++            .set_picture_look(sheet, index as usize, [l.crop_left, l.crop_top, l.crop_right, l.crop_bottom], l.rotation, [l.flip_h, l.flip_v])
 +            .map_err(to_js_error)
 +    }
 +
@@ -6659,7 +6677,7 @@ index 5ebb716..1caac27 100644
      #[wasm_bindgen(js_name = "pasteCsvText")]
      pub fn paste_csv_string(
          &mut self,
-@@ -1252,3 +2034,45 @@ impl Model {
+@@ -1252,3 +2042,45 @@ impl Model {
          self.model.move_sheet(sheet, new_index).map_err(to_js_error)
      }
  }
@@ -7155,10 +7173,10 @@ index c3277f0..155ca69 100644
  }
 diff --git a/xlsx/src/export/objects.rs b/xlsx/src/export/objects.rs
 new file mode 100644
-index 0000000..b2babb4
+index 0000000..c428d33
 --- /dev/null
 +++ b/xlsx/src/export/objects.rs
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,206 @@
 +//! Links, notes and pictures as files spell them, and the numbering of the relationships of a sheet.
 +
 +use ironcalc_base::types::{Hyperlink, Picture, Worksheet};
@@ -7338,7 +7356,13 @@ index 0000000..b2babb4
 +    } else {
 +        String::new()
 +    };
-+    let rot = if p.rotation != 0 { format!(" rot=\"{}\"", p.rotation) } else { String::new() };
++    let mut rot = if p.rotation != 0 { format!(" rot=\"{}\"", p.rotation) } else { String::new() };
++    if p.flip_h {
++        rot.push_str(" flipH=\"1\"");
++    }
++    if p.flip_v {
++        rot.push_str(" flipV=\"1\"");
++    }
 +    format!(
 +        "<xdr:twoCellAnchor editAs=\"oneCell\"><xdr:from><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:from>\
 +<xdr:to><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:to>\
@@ -7895,10 +7919,10 @@ index c8efa3e..3346096 100644
 +}
 diff --git a/xlsx/src/import/objects.rs b/xlsx/src/import/objects.rs
 new file mode 100644
-index 0000000..d06a272
+index 0000000..d063292
 --- /dev/null
 +++ b/xlsx/src/import/objects.rs
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,175 @@
 +//! Links and pictures of a worksheet: the `<hyperlinks>` of the sheet, and the drawing part with its images.
 +
 +use std::io::Read;
@@ -8041,6 +8065,14 @@ index 0000000..d06a272
 +                .and_then(|v| v.parse::<i64>().ok())
 +                .map(|v| v.rem_euclid(21_600_000) as i32)
 +                .unwrap_or(0);
++            let flag = |name: &str| {
++                pic.descendants()
++                    .find(|n| n.has_tag_name("xfrm"))
++                    .and_then(|n| n.attribute(name))
++                    .map(|v| v == "1" || v == "true")
++                    .unwrap_or(false)
++            };
++            let (flip_h, flip_v) = (flag("flipH"), flag("flipV"));
 +            out.push(Picture {
 +                name: props.and_then(|n| n.attribute("name")).unwrap_or("Picture").to_string(),
 +                description: props.and_then(|n| n.attribute("descr")).unwrap_or_default().to_string(),
@@ -8059,6 +8091,8 @@ index 0000000..d06a272
 +                crop_right: crop.2,
 +                crop_bottom: crop.3,
 +                rotation,
++                flip_h,
++                flip_v,
 +            });
 +        }
 +    }
@@ -8532,10 +8566,10 @@ index 0000000..82babe6
 +}
 diff --git a/xlsx/tests/test_objects.rs b/xlsx/tests/test_objects.rs
 new file mode 100644
-index 0000000..864f5c3
+index 0000000..854b37c
 --- /dev/null
 +++ b/xlsx/tests/test_objects.rs
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,210 @@
 +#![allow(clippy::unwrap_used)]
 +#![allow(clippy::panic)]
 +
@@ -8582,6 +8616,8 @@ index 0000000..864f5c3
 +        crop_right: 25000,
 +        crop_bottom: 5000,
 +        rotation: 5400000,
++        flip_h: true,
++        flip_v: false,
 +    }
 +}
 +

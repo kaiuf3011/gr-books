@@ -1200,6 +1200,8 @@ test("Rotate and Crop work on a selected picture, are saved in the file, and Und
   await page.getByLabel("Right").fill("25");
   await page.getByRole("button", { name: "Crop", exact: true }).click();
   await expect(page.locator("#status")).toContainText("Picture cropped");
+  await page.locator("#s-picfliph").click();
+  await expect(page.locator("#status")).toContainText("Picture flipped");
   // wrong input is refused with a message, nothing changes
   await page.locator("#s-piccrop").click();
   await page.getByLabel("Left").fill("70");
@@ -1210,10 +1212,11 @@ test("Rotate and Crop work on a selected picture, are saved in the file, and Und
   const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
   const xml = textOf((await readZip(new Uint8Array(readFileSync((await saved.path())!)))).files.get("xl/drawings/drawing1.xml")!);
   expect(xml).toContain('<a:srcRect l="10000" t="0" r="25000" b="0"/>');
-  expect(xml).toContain('<a:xfrm rot="10800000">');
+  expect(xml).toContain('<a:xfrm rot="10800000" flipH="1">');
 
-  // Undo: the crop goes first, then the two turns, one step each
+  // Undo: the crop goes first, then the flip, then the two turns, one step each
   await page.locator(".grid-scroller").focus();
+  await page.keyboard.press("Control+z");
   await page.keyboard.press("Control+z");
   await page.keyboard.press("Control+z");
   await page.keyboard.press("Control+z");
@@ -1221,6 +1224,7 @@ test("Rotate and Crop work on a selected picture, are saved in the file, and Und
   const plain = textOf((await readZip(new Uint8Array(readFileSync((await again.path())!)))).files.get("xl/drawings/drawing1.xml")!);
   expect(plain).not.toContain("srcRect");
   expect(plain).not.toContain("rot=");
+  expect(plain).not.toContain("flipH");
   expect(problems).toEqual([]);
 });
 

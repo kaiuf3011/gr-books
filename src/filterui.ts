@@ -59,7 +59,9 @@ export function createFilterUi(ctx: FilterContext) {
       result = await engine.applyFilter(ctx.sheet(), st.range.r0, st.range.r1, [...st.columns.entries()]);
     });
     refresh();
-    if (st.columns.size === 0) ctx.say(`Showing all ${result.total.toLocaleString()} rows.`);
+    const foreign = [...st.columns.entries()].filter(([, c]) => c.raw && !c.values && !c.cond).map(([c]) => colName(c));
+    if (foreign.length) ctx.say(`${result.shown.toLocaleString()} of ${result.total.toLocaleString()} rows shown. Column ${foreign.join(", ")} has a rule from Excel (such as top 10 or by colour) that is kept in the file but cannot be applied here.`);
+    else if (st.columns.size === 0) ctx.say(`Showing all ${result.total.toLocaleString()} rows.`);
     else ctx.say(`${result.shown.toLocaleString()} of ${result.total.toLocaleString()} rows shown.`);
   }
 

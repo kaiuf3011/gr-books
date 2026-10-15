@@ -1317,13 +1317,20 @@ function selectedPicture(): { index: number; info: PictureInfo } | null {
   return f && info ? { index: f.index, info } : null;
 }
 
-const lookOf = (i: PictureInfo) => ({ cropLeft: i.cropLeft ?? 0, cropTop: i.cropTop ?? 0, cropRight: i.cropRight ?? 0, cropBottom: i.cropBottom ?? 0, rotation: i.rotation ?? 0 });
+const lookOf = (i: PictureInfo) => ({ cropLeft: i.cropLeft ?? 0, cropTop: i.cropTop ?? 0, cropRight: i.cropRight ?? 0, cropBottom: i.cropBottom ?? 0, rotation: i.rotation ?? 0, flipH: i.flipH ?? false, flipV: i.flipV ?? false });
 
 async function rotatePicture(): Promise<void> {
   const p = selectedPicture();
   if (!p) return say("Select a picture first (click on it).", true);
   const look = lookOf(p.info);
   await run(() => engine.setPictureLook(active, p.index, { ...look, rotation: (look.rotation + 5_400_000) % 21_600_000 }), "Picture turned. Undo takes it back.");
+}
+
+async function flipPicture(which: "h" | "v"): Promise<void> {
+  const p = selectedPicture();
+  if (!p) return say("Select a picture first (click on it).", true);
+  const look = lookOf(p.info);
+  await run(() => engine.setPictureLook(active, p.index, which === "h" ? { ...look, flipH: !look.flipH } : { ...look, flipV: !look.flipV }), "Picture flipped. Undo takes it back.");
 }
 
 async function cropPicture(): Promise<void> {
@@ -1812,6 +1819,8 @@ function setup(): void {
       const pic = ref !== null && ref.kind === "picture";
       $<HTMLButtonElement>("s-picrot").disabled = !pic;
       $<HTMLButtonElement>("s-piccrop").disabled = !pic;
+      $<HTMLButtonElement>("s-picfliph").disabled = !pic;
+      $<HTMLButtonElement>("s-picflipv").disabled = !pic;
     },
     floatMoved(ref, anchor) {
       void moveFloat(ref, anchor);
@@ -1824,6 +1833,8 @@ function setup(): void {
           ]
         : [
             { label: "Rotate ↻", run: () => void rotatePicture() },
+            { label: "Flip left–right", run: () => void flipPicture("h") },
+            { label: "Flip top–bottom", run: () => void flipPicture("v") },
             { label: "Crop…", run: () => void cropPicture() },
             { label: "Description for screen readers…", run: () => void pictureText(ref.index) },
             { label: "Delete picture", hint: "⌫", run: () => void deletePicture(ref.index) },
@@ -1972,6 +1983,8 @@ function setup(): void {
   });
   click("s-picrot", rotatePicture);
   click("s-piccrop", cropPicture);
+  click("s-picfliph", () => flipPicture("h"));
+  click("s-picflipv", () => flipPicture("v"));
   click("s-names", () => showNames({ engine, sheets: () => sheets, active: () => active, selection: () => sel(), changed, say: (m, e) => say(m, e) }));
   $("v-freeze").addEventListener("click", (e) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
