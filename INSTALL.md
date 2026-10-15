@@ -39,4 +39,6 @@ download it in the background, and show “A new version of GR Sheet is ready”
 ## What has and has not been checked
 
 Checked in tests: the manifest, icons, file-handler entries, the offline copy, and the update prompt (in Chromium).
-Not checked: an installed copy on a real Mac, Safari, or the default-app steps above, because that needs a hosted copy and a Mac session.
+Also run in **WebKit** (the engine of Safari, through Playwright): all the app's browser tests pass there except the two that make a PDF, which only Chromium can do in a test (`ALL_BROWSERS=1 npx playwright test --project=webkit`). That is the engine, not Safari itself: Safari's own install menu and storage rules are not covered.
+Large files: a test workbook of 1,000,000 cells (100,000 rows × 10 columns, a third of them formulas) saved in about 1 s and opened in about 2 s in Node; in the browser the worker does the same work off the page.
+Not checked: Firefox (its test build would not start on this Mac), an installed copy on a real Mac, or the default-app steps above, because that needs a hosted copy and a Mac session.

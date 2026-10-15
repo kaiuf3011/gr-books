@@ -324,7 +324,7 @@ test("frozen panes, merged cells, row heights and hidden rows", async ({ page })
   expect(problems).toEqual([]);
 });
 
-test("printing builds pages, previews them, and prints them as a PDF of the same length", async ({ page }) => {
+test("printing builds pages, previews them, and prints them as a PDF of the same length", async ({ page, browserName }) => {
   const problems: string[] = [];
   page.on("pageerror", (e) => problems.push(String(e)));
   await start(page);
@@ -362,7 +362,8 @@ test("printing builds pages, previews them, and prints them as a PDF of the same
   await dialog.getByRole("button", { name: "Print…" }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __printed: number }).__printed)).toBe(6);
 
-  // the same pages as a real PDF: the page breaks of the browser agree with ours
+  // the same pages as a real PDF: the page breaks of the browser agree with ours (only Chromium can make a PDF for a test)
+  if (browserName !== "chromium") return;
   await page.emulateMedia({ media: "print" });
   const pdf = await page.pdf({ preferCSSPageSize: true });
   const count = (pdf.toString("latin1").match(/\/Type\s*\/Page[^s]/g) ?? []).length;
@@ -501,7 +502,7 @@ test("links, notes and pictures: made, followed, kept in an .xlsx file and found
   expect(problems).toEqual([]);
 });
 
-test("a chart and a picture are printed with the cells, also when they reach past the data", async ({ page }) => {
+test("a chart and a picture are printed with the cells, also when they reach past the data", async ({ page, browserName }) => {
   const problems: string[] = [];
   page.on("pageerror", (e) => problems.push(String(e)));
   await start(page);
@@ -542,6 +543,7 @@ test("a chart and a picture are printed with the cells, also when they reach pas
   await expect(dialog.locator(".pv-wrap img")).toHaveCount(2);
   await dialog.getByRole("button", { name: "Print…" }).click();
   // the real PDF holds both images
+  if (browserName !== "chromium") return;
   await page.emulateMedia({ media: "print" });
   const pdf = await page.pdf({ preferCSSPageSize: true });
   const text = pdf.toString("latin1");

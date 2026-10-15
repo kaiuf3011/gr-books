@@ -126,3 +126,6 @@ npx playwright install chromium   # once, for the browser tests (outside this fo
 Deploy: build with `npm run build` and serve the `dist` folder from any static host (for Vercel: root directory this folder, build command `npm run build`, output `dist`). Nothing runs on a server.
 
 `src/engine-wasm/` is IronCalc 0.8.3 built to WebAssembly with extra functions for `.xlsx` reading and writing, undo, charts, tables and pivot tables. The Rust source of those changes lives in `../wasm-build/ironcalc` (not part of this folder).
+
+
+See [INSTALL.md](INSTALL.md) for hosting the app, installing it on a Mac, setting it as the default for .xlsx, updates, and what has been checked.

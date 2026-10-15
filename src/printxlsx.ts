@@ -144,6 +144,9 @@ function sheetFiles(workbook: string, rels: string): { name: string; path: strin
 
 /** Adds the print settings to the finished .xlsx. Returns the file unchanged when there is nothing to add. */
 export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uint8Array> {
+  // most files have nothing to add: then the (possibly large) file is not even opened
+  const general = sheetPieces(undefined, info.options);
+  if (!general.before && !general.after && !info.sheets.some((x) => x.area || x.rows.length || x.cols.length)) return xlsx;
   const z = await readZip(xlsx);
   const wbBytes = z.files.get("xl/workbook.xml");
   const relBytes = z.files.get("xl/_rels/workbook.xml.rels");
