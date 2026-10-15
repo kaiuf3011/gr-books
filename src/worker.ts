@@ -9,6 +9,7 @@ import { makeExtraOps } from "./extraops";
 import { makeFilterOps } from "./filterops";
 import { makeLayoutOps } from "./layoutops";
 import { makeRuleOps } from "./ruleops";
+import { type PrintInfo, readPrint, writePrint } from "./printxlsx";
 import type { Range } from "./refs";
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
@@ -87,15 +88,19 @@ function replaceIn(s: string, q: string, by: string, matchCase: boolean, whole: 
 
 const ops: Record<string, (...a: never[]) => unknown> = {
   newBook: () => fresh(new Model("Book1", "en", "UTC", "en")),
-  open: (name: string, bytes: Uint8Array) => {
-    if (isZip(bytes)) return fresh(Model.fromXlsx(bytes, name.replace(/\.[^.]+$/, ""), "en", "UTC", "en"));
+  open: async (name: string, bytes: Uint8Array) => {
+    if (isZip(bytes)) {
+      const opened = fresh(Model.fromXlsx(bytes, name.replace(/\.[^.]+$/, ""), "en", "UTC", "en"));
+      return { ...opened, print: await readPrint(bytes) };
+    }
     return openCsv(name, bytes);
   },
   restore: (bytes: Uint8Array) => fresh(Model.from_bytes(bytes, "en")),
   snapshot: () => m().toBytes(),
-  xlsx: () => {
+  xlsx: async (print?: PrintInfo) => {
     m().fixTableHeadings();
-    return m().toXlsx();
+    const bytes = m().toXlsx();
+    return print ? writePrint(bytes, print) : bytes;
   },
   csv: (sheet: number) => {
     const [rows, cols] = m().getUsedExtent(sheet);
@@ -398,7 +403,7 @@ ctx.onmessage = async (e: MessageEvent<{ id: number; op: string; args: unknown[]
     await ready;
     const fn = ops[op];
     if (!fn) throw new Error(`Unknown request: ${op}`);
-    const value = (fn as (...a: unknown[]) => unknown)(...args);
+    const value = await (fn as (...a: unknown[]) => unknown)(...args);
     ctx.postMessage({ id, ok: true, value }, value instanceof Uint8Array ? [value.buffer] : []);
   } catch (err) {
     ctx.postMessage({ id, ok: false, error: err instanceof Error ? err.message : String(err) });

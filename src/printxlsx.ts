@@ -1,0 +1,239 @@
+// Print settings in an .xlsx file: print area, manual page breaks, paper, direction, grid lines, header and footer.
+// The engine does not write these, so they are added to the finished file, and read back from a file that is opened.
+import { type Paper, type PrintOptions, DEFAULT_PRINT } from "./paging";
+import type { Range } from "./refs";
+import { bytesOf, readZip, textOf, writeZip } from "./zip";
+
+export interface SheetPrint {
+  name: string;
+  area: Range | null;
+  rows: number[];
+  cols: number[];
+}
+
+export type PrintLook = Pick<PrintOptions, "orientation" | "paper" | "gridlines" | "headerL" | "headerC" | "headerR" | "footer" | "footerL" | "footerC" | "footerR">;
+
+export interface PrintInfo {
+  sheets: SheetPrint[];
+  options: PrintLook;
+}
+
+/** What a file said about printing, for the sheets that said something. `options` holds only what the file set. */
+export interface ReadPrint {
+  sheets: SheetPrint[];
+  options: Partial<PrintLook>;
+}
+
+const PAPER_CODE: Record<Paper, number> = { letter: 1, legal: 5, a3: 8, a4: 9 };
+const CODE_PAPER = new Map<number, Paper>(Object.entries(PAPER_CODE).map(([k, v]) => [v, k as Paper]));
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const unesc = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+
+const attr = (tag: string, name: string): string | null => {
+  const m = new RegExp(`\\s${name}="([^"]*)"`).exec(tag);
+  return m ? unesc(m[1]) : null;
+};
+
+function colLetters(c: number): string {
+  let s = "";
+  for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
+const colNumber = (s: string) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+
+const refOf = (name: string, r: Range) => `'${name.replace(/'/g, "''")}'!$${colLetters(r.c0)}$${r.r0 + 1}:$${colLetters(r.c1)}$${r.r1 + 1}`;
+
+/** The first area of a print-area reference such as 'Sheet 1'!$A$1:$B$3. */
+export function parseArea(ref: string): Range | null {
+  const m = /!\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?/.exec(ref);
+  if (!m) return null;
+  const r0 = Number(m[2]) - 1;
+  const c0 = colNumber(m[1]);
+  return { r0, c0, r1: m[4] ? Number(m[4]) - 1 : r0, c1: m[3] ? colNumber(m[3]) : c0 };
+}
+
+/** Our header and footer text (with &[Page] and so on) as Excel writes it (&P, &N, &D, &F, &A). */
+export function toExcelText(t: string): string {
+  return t
+    .replace(/&(?!\[)/g, "&&")
+    .replace(/&\[Pages\]/g, "&N")
+    .replace(/&\[Page\]/g, "&P")
+    .replace(/&\[Date\]/g, "&D")
+    .replace(/&\[File\]/g, "&F")
+    .replace(/&\[Sheet\]/g, "&A");
+}
+
+function fromExcelText(t: string): string {
+  return t
+    .replace(/&"[^"]*"/g, "")
+    .replace(/&K[0-9A-Fa-f]{6}/g, "")
+    .replace(/&[BIUSXYGEOZ]/g, "")
+    .replace(/&\d+/g, "")
+    .replace(/&&/g, "\u0000")
+    .replace(/&N/g, "&[Pages]")
+    .replace(/&P/g, "&[Page]")
+    .replace(/&[DT]/g, "&[Date]")
+    .replace(/&F/g, "&[File]")
+    .replace(/&A/g, "&[Sheet]")
+    .replace(/\u0000/g, "&");
+}
+
+/** Splits "&Lleft&Cmiddle&Rright" into its three parts. */
+export function splitHeader(s: string): [string, string, string] {
+  const parts: [string, string, string] = ["", "", ""];
+  let cur = 1;
+  let i = 0;
+  let buf = "";
+  const flush = () => {
+    if (cur >= 0) parts[cur] += buf;
+    buf = "";
+  };
+  while (i < s.length) {
+    if (s[i] === "&" && "LCR".includes(s[i + 1] ?? "-")) {
+      flush();
+      cur = "LCR".indexOf(s[i + 1]);
+      i += 2;
+    } else if (s[i] === "&" && s[i + 1] === "&") {
+      buf += "&&";
+      i += 2;
+    } else {
+      buf += s[i++];
+    }
+  }
+  flush();
+  return [fromExcelText(parts[0]), fromExcelText(parts[1]), fromExcelText(parts[2])];
+}
+
+const joinHeader = (l: string, c: string, r: string) => `${l ? `&L${toExcelText(l)}` : ""}${c ? `&C${toExcelText(c)}` : ""}${r ? `&R${toExcelText(r)}` : ""}`;
+
+const strip = (xml: string, tag: string) => xml.replace(new RegExp(`<${tag}(\\s[^>]*)?(/>|>[\\s\\S]*?</${tag}>)`, "g"), "");
+
+function sheetPieces(sheet: SheetPrint | undefined, o: PrintInfo["options"]): { before: string; after: string } {
+  const d = DEFAULT_PRINT;
+  let before = "";
+  let after = "";
+  if (o.gridlines) before += '<printOptions gridLines="1"/>';
+  if (o.orientation !== "portrait" || o.paper !== "a4") after += `<pageSetup paperSize="${PAPER_CODE[o.paper]}" orientation="${o.orientation}"/>`;
+  const head = joinHeader(o.headerL, o.headerC, o.headerR);
+  const footer = o.footer ? joinHeader(o.footerL, o.footerC, o.footerR) : "";
+  const customFooter = o.footer && (o.footerL !== d.footerL || o.footerC !== d.footerC || o.footerR !== d.footerR);
+  if (head || customFooter) after += `<headerFooter>${head ? `<oddHeader>${esc(head)}</oddHeader>` : ""}${customFooter ? `<oddFooter>${esc(footer)}</oddFooter>` : ""}</headerFooter>`;
+  if (sheet?.rows.length) after += `<rowBreaks count="${sheet.rows.length}" manualBreakCount="${sheet.rows.length}">${sheet.rows.map((r) => `<brk id="${r}" max="16383" man="1"/>`).join("")}</rowBreaks>`;
+  if (sheet?.cols.length) after += `<colBreaks count="${sheet.cols.length}" manualBreakCount="${sheet.cols.length}">${sheet.cols.map((c) => `<brk id="${c}" max="1048575" man="1"/>`).join("")}</colBreaks>`;
+  return { before, after };
+}
+
+/** The worksheet parts of the book, in order: its name and the path of its file. */
+function sheetFiles(workbook: string, rels: string): { name: string; path: string }[] {
+  const targets = new Map<string, string>();
+  for (const m of rels.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = attr(m[0], "Id");
+    const t = attr(m[0], "Target");
+    if (id && t) targets.set(id, t.startsWith("/") ? t.slice(1) : `xl/${t}`);
+  }
+  const out: { name: string; path: string }[] = [];
+  for (const m of workbook.matchAll(/<sheet\b[^>]*>/g)) {
+    const name = attr(m[0], "name");
+    const id = attr(m[0], "r:id");
+    const path = id ? targets.get(id) : undefined;
+    if (name && path) out.push({ name, path });
+  }
+  return out;
+}
+
+/** Adds the print settings to the finished .xlsx. Returns the file unchanged when there is nothing to add. */
+export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uint8Array> {
+  const z = await readZip(xlsx);
+  const wbBytes = z.files.get("xl/workbook.xml");
+  const relBytes = z.files.get("xl/_rels/workbook.xml.rels");
+  if (!wbBytes || !relBytes) return xlsx;
+  let workbook = textOf(wbBytes);
+  const sheets = sheetFiles(workbook, textOf(relBytes));
+  let changed = false;
+  const names: string[] = [];
+  sheets.forEach((s, index) => {
+    const mine = info.sheets.find((x) => x.name === s.name);
+    const file = z.files.get(s.path);
+    if (!file) return;
+    const { before, after } = sheetPieces(mine, info.options);
+    if (before || after) {
+      let xml = textOf(file);
+      for (const t of ["printOptions", "pageSetup", "headerFooter", "rowBreaks", "colBreaks"]) xml = strip(xml, t);
+      const margins = /<pageMargins\b[^>]*\/>/.exec(xml);
+      if (margins) {
+        xml = xml.replace(margins[0], `${before}${margins[0]}${after}`);
+      } else {
+        const spot = /<(drawing|legacyDrawing|legacyDrawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)\b|<\/worksheet>/.exec(xml);
+        if (spot) xml = xml.slice(0, spot.index) + before + (after ? `<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>${after}` : "") + xml.slice(spot.index);
+      }
+      z.files.set(s.path, bytesOf(xml));
+      changed = true;
+    }
+    if (mine?.area) names.push(`<definedName name="_xlnm.Print_Area" localSheetId="${index}">${esc(refOf(s.name, mine.area))}</definedName>`);
+  });
+  if (names.length) {
+    workbook = workbook.replace(/<definedName\b[^>]*name="_xlnm\.Print_Area"[^>]*>[\s\S]*?<\/definedName>/g, "");
+    if (/<definedNames>/.test(workbook)) workbook = workbook.replace("<definedNames>", `<definedNames>${names.join("")}`);
+    else if (/<definedNames\s*\/>/.test(workbook)) workbook = workbook.replace(/<definedNames\s*\/>/, `<definedNames>${names.join("")}</definedNames>`);
+    else workbook = workbook.replace("</sheets>", `</sheets><definedNames>${names.join("")}</definedNames>`);
+    z.files.set("xl/workbook.xml", bytesOf(workbook));
+    changed = true;
+  }
+  return changed ? writeZip(z) : xlsx;
+}
+
+/** What an .xlsx file says about printing. */
+export async function readPrint(xlsx: Uint8Array): Promise<ReadPrint> {
+  const out: ReadPrint = { sheets: [], options: {} };
+  try {
+    const z = await readZip(xlsx);
+    const wbBytes = z.files.get("xl/workbook.xml");
+    const relBytes = z.files.get("xl/_rels/workbook.xml.rels");
+    if (!wbBytes || !relBytes) return out;
+    const workbook = textOf(wbBytes);
+    const sheets = sheetFiles(workbook, textOf(relBytes));
+    const areas = new Map<number, Range>();
+    for (const m of workbook.matchAll(/<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/g)) {
+      if (attr(m[1], "name") !== "_xlnm.Print_Area") continue;
+      const id = Number(attr(m[1], "localSheetId"));
+      const a = parseArea(unesc(m[2]));
+      if (a && Number.isInteger(id) && !areas.has(id)) areas.set(id, a);
+    }
+    let first = true;
+    sheets.forEach((s, index) => {
+      const file = z.files.get(s.path);
+      if (!file) return;
+      const xml = textOf(file);
+      const ids = (tag: string) => {
+        const m = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`).exec(xml);
+        return m ? [...m[1].matchAll(/<brk\b[^>]*>/g)].map((b) => Number(attr(b[0], "id"))).filter((n) => Number.isInteger(n) && n > 0) : [];
+      };
+      const sp: SheetPrint = { name: s.name, area: areas.get(index) ?? null, rows: ids("rowBreaks"), cols: ids("colBreaks") };
+      if (sp.area || sp.rows.length || sp.cols.length) out.sheets.push(sp);
+      if (!first) return;
+      const setup = /<pageSetup\b[^>]*>/.exec(xml)?.[0];
+      if (setup) {
+        const orient = attr(setup, "orientation");
+        if (orient === "landscape" || orient === "portrait") out.options.orientation = orient;
+        const paper = CODE_PAPER.get(Number(attr(setup, "paperSize")));
+        if (paper) out.options.paper = paper;
+      }
+      if (/<printOptions\b[^>]*gridLines="(1|true)"/.test(xml)) out.options.gridlines = true;
+      const hf = /<headerFooter\b[^>]*>([\s\S]*?)<\/headerFooter>/.exec(xml)?.[1];
+      if (hf) {
+        const h = /<oddHeader>([\s\S]*?)<\/oddHeader>/.exec(hf)?.[1];
+        const f = /<oddFooter>([\s\S]*?)<\/oddFooter>/.exec(hf)?.[1];
+        if (h !== undefined) [out.options.headerL, out.options.headerC, out.options.headerR] = splitHeader(unesc(h));
+        if (f !== undefined) {
+          [out.options.footerL, out.options.footerC, out.options.footerR] = splitHeader(unesc(f));
+          out.options.footer = true;
+        }
+      }
+      if (setup || hf) first = false;
+    });
+  } catch {
+    /* a file whose print settings cannot be read is opened without them */
+  }
+  return out;
+}

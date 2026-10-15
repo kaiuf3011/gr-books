@@ -9,12 +9,13 @@ import { textHeight, wrapLines } from "./wrap";
 import { FUNCTION_DOCS, type FunctionDoc } from "./functions";
 import { attachSuggest } from "./suggestui";
 import { createFilterUi } from "./filterui";
-import { openPrint } from "./printing";
+import { adoptPrint, openPrint, printInfoFor } from "./printing";
 import { createRulesUi } from "./rulesui";
 import { AGGREGATES, type Aggregate } from "./pivot";
 import { setupPwa } from "./pwa";
 import { type Cell, type Range, MAX_COLS, MAX_ROWS, cellName, clamp, parseCell, parseRange, rangeName } from "./refs";
 import { openPalette } from "./palette";
+import type { ReadPrint } from "./printxlsx";
 import { addPageBreak, changeSetup, clearPageBreaks, onSetupChange, removePageBreak, resetSetups, setupOf } from "./printsetup";
 import { FORMAT_KEYS, isMac, mod, shortcutList } from "./shortcuts";
 import { clearBackup, loadBackup, saveBackup } from "./storage";
@@ -152,7 +153,7 @@ async function showSheet(i: number): Promise<void> {
 }
 
 /** A new workbook has been loaded into the engine: show it. */
-async function show(opened: { sheets: SheetInfo[]; note: string }, d: Doc): Promise<void> {
+async function show(opened: { sheets: SheetInfo[]; note: string; print?: ReadPrint }, d: Doc): Promise<void> {
   sheets = opened.sheets;
   resetSetups();
   filters.reset();
@@ -163,6 +164,7 @@ async function show(opened: { sheets: SheetInfo[]; note: string }, d: Doc): Prom
   void refreshObjects();
   setDirty(d.dirty);
   if (!d.dirty) refreshTitle();
+  if (opened.print) adoptPrint(opened.print);
   if (opened.note) say(`Opened ${d.name}. ${opened.note}`);
   else say(`Opened ${d.name}.`);
   grid.focus();
@@ -259,7 +261,7 @@ async function save(forceNew: boolean): Promise<void> {
   if (grid.isEditing) grid.commit();
   setBusy(true);
   try {
-    const bytes = await engine.xlsx();
+    const bytes = await engine.xlsx(printInfoFor(sheets.map((s) => s.name)));
     const filename = `${doc.name.replace(/\.(xlsx|csv|tsv|txt)$/i, "")}.xlsx`;
     let handle: Handle | null = doc.handle;
     if (handle && !forceNew) {

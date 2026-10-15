@@ -5,6 +5,7 @@ import type { Anchor, Link, Note, PictureInfo } from "./extras";
 import type { Layout } from "./layoutops";
 import type { PivotLayout } from "./pivot";
 import type { CfRuleInput, CfView, Validation, ValidationResult } from "./rules";
+import type { PrintInfo, ReadPrint } from "./printxlsx";
 import type { Range } from "./refs";
 
 export interface Look {
@@ -60,6 +61,8 @@ export interface SheetInfo {
 export interface Opened {
   sheets: SheetInfo[];
   note: string;
+  /** What an opened .xlsx file says about printing. */
+  print?: ReadPrint;
 }
 
 export interface Match {
@@ -99,7 +102,7 @@ export class Engine {
   open = (name: string, bytes: Uint8Array) => this.call<Opened>("open", name, bytes);
   restore = (bytes: Uint8Array) => this.call<Opened>("restore", bytes);
   snapshot = () => this.call<Uint8Array>("snapshot");
-  xlsx = () => this.call<Uint8Array>("xlsx");
+  xlsx = (print?: PrintInfo) => this.call<Uint8Array>("xlsx", print);
   csv = (sheet: number) => this.call<string>("csv", sheet);
   sheets = () => this.call<SheetInfo[]>("sheets");
   stats = (sheet: number, r: Range) => this.call<{ count: number; nums: number; sum: number; min: number; max: number }>("stats", sheet, r);

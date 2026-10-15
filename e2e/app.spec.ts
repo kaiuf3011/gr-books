@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readZip, textOf } from "../src/zip";
 import { readFileSync } from "node:fs";
 
 async function start(page: Page): Promise<void> {
@@ -848,5 +849,54 @@ test("the assistant answers from the cells without any network: sum, sort, check
   await dlg.locator(".pal-item").first().click();
   await expect(page.locator("#v-grid")).toHaveAttribute("aria-pressed", "false");
   expect(requests).toEqual([]);
+  expect(problems).toEqual([]);
+});
+
+test("print area, page breaks and header text are saved in the .xlsx file and come back when it is opened", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    let t = "Name\tV";
+    for (let i = 1; i <= 9; i++) t += `\nRow${i}\t${i}`;
+    const dt = new DataTransfer();
+    dt.setData("text/plain", t);
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await page.locator("[data-tab=view]").click();
+  await goTo(page, "A1:B8");
+  await page.locator("#v-area").click();
+  await goTo(page, "A5");
+  await page.locator("#v-pbreak").click();
+  await page.keyboard.press("Control+p");
+  await page.locator("dialog.print-dialog summary").click();
+  await page.getByLabel("Header, middle").fill("Quarterly &[Sheet]");
+  await page.locator("dialog.print-dialog select").nth(2).selectOption("landscape");
+  await page.getByRole("button", { name: "Close" }).click();
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const bytes = readFileSync((await saved.path())!);
+
+  // the file itself says so (looked at as text, the way Excel would read it)
+  const z = await readZip(new Uint8Array(bytes));
+  const zipText = textOf(z.files.get("xl/workbook.xml")!) + textOf(z.files.get("xl/worksheets/sheet1.xml")!);
+  expect(zipText).toContain("_xlnm.Print_Area");
+  expect(zipText).toContain("$A$1:$B$8");
+  expect(zipText).toContain('<brk id="4"');
+  expect(zipText).toContain("Quarterly &amp;A");
+
+  // a new page, then the file opened again: everything is back
+  await page.evaluate(() => localStorage.removeItem("gr-sheet-print"));
+  await page.reload();
+  await expect(page.locator("#status")).toContainText("Ready");
+  await page.locator("#file-input").setInputFiles({ name: "kept.xlsx", mimeType: "application/octet-stream", buffer: bytes });
+  await expect(page.locator("#status")).toContainText("Opened kept.xlsx");
+  await page.keyboard.press("Control+p");
+  const dlg = page.locator("dialog.print-dialog");
+  await expect(dlg).toBeVisible();
+  await expect(dlg.locator("[role=status]")).toHaveText("2 pages."); // area A1:B8 with a break above row 5
+  await expect(dlg.locator("select").nth(2)).toHaveValue("landscape");
+  await expect(dlg.locator(".pv-wrap").first()).toContainText("Quarterly Sheet1");
+  await expect(dlg.locator(".pv-wrap").first()).not.toContainText("Row9");
   expect(problems).toEqual([]);
 });

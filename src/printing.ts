@@ -24,7 +24,8 @@ import {
   totalOf,
 } from "./paging";
 import { type Range, colName, rangeName } from "./refs";
-import { setupOf } from "./printsetup";
+import { changeSetup, setupOf } from "./printsetup";
+import type { PrintInfo, ReadPrint } from "./printxlsx";
 
 const ROW_PX = 22;
 const HEAD_W = 40;
@@ -98,6 +99,21 @@ const loadOptions = (): PrintOptions => {
     return { ...DEFAULT_PRINT };
   }
 };
+
+/** The print settings of every sheet, for writing into an .xlsx file. */
+export function printInfoFor(names: string[]): PrintInfo {
+  const o = loadOptions();
+  return {
+    sheets: names.map((name) => ({ name, ...setupOf(name) })).map((s) => ({ name: s.name, area: s.area, rows: s.rows, cols: s.cols })),
+    options: { orientation: o.orientation, paper: o.paper, gridlines: o.gridlines, headerL: o.headerL, headerC: o.headerC, headerR: o.headerR, footer: o.footer, footerL: o.footerL, footerC: o.footerC, footerR: o.footerR },
+  };
+}
+
+/** Takes over what an opened file says about printing: print areas and page breaks, and the print dialog's settings. */
+export function adoptPrint(read: ReadPrint): void {
+  for (const s of read.sheets) changeSetup(s.name, () => ({ area: s.area, rows: s.rows, cols: s.cols }));
+  if (Object.keys(read.options).length) saveOptions({ ...loadOptions(), ...read.options });
+}
 
 const saveOptions = (o: PrintOptions) => {
   try {
@@ -472,6 +488,7 @@ export function openPrint(ctx: PrintContext): void {
   let pages: HTMLElement[] = [];
   async function redraw(): Promise<void> {
     const mine = ++seq;
+    saveOptions(o);
     try {
       const jobs = await jobsFor();
       if (mine !== seq) return;
