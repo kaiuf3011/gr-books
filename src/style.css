@@ -1122,3 +1122,16 @@ dialog button.primary,
     display: none;
   }
 }
+.toolbar button:has(> .i + span) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.toolbar button:has(> .i + span) .i {
+  opacity: 0.85;
+  flex: none;
+}
+.toolbar button:has(> .i + span):disabled .i {
+  opacity: 0.5;
+}
