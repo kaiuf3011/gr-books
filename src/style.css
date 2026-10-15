@@ -590,6 +590,7 @@ dialog.print-dialog[open] {
   position: absolute;
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   font-size: 10px;
   color: #444444;
 }
@@ -714,4 +715,14 @@ dialog.print-dialog[open] {
 
 #grid.painting .grid-scroller {
   cursor: copy;
+}
+.pp-foot span {
+  flex: 1;
+  white-space: nowrap;
+}
+.pp-foot span:nth-child(2) {
+  text-align: center;
+}
+.pp-foot span:nth-child(3) {
+  text-align: right;
 }

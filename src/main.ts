@@ -14,6 +14,7 @@ import { createRulesUi } from "./rulesui";
 import { AGGREGATES, type Aggregate } from "./pivot";
 import { setupPwa } from "./pwa";
 import { type Cell, type Range, MAX_COLS, MAX_ROWS, cellName, clamp, parseCell, parseRange, rangeName } from "./refs";
+import { addPageBreak, changeSetup, clearPageBreaks, onSetupChange, removePageBreak, resetSetups, setupOf } from "./printsetup";
 import { FORMAT_KEYS, isMac, mod, shortcutList } from "./shortcuts";
 import { clearBackup, loadBackup, saveBackup } from "./storage";
 
@@ -152,6 +153,7 @@ async function showSheet(i: number): Promise<void> {
 /** A new workbook has been loaded into the engine: show it. */
 async function show(opened: { sheets: SheetInfo[]; note: string }, d: Doc): Promise<void> {
   sheets = opened.sheets;
+  resetSetups();
   filters.reset();
   doc = d;
   active = Math.max(0, sheets.findIndex((s) => !s.hidden));
@@ -1424,7 +1426,34 @@ function showNoteTip(text: string | null, x: number, y: number): void {
 
 let tables: TableInfo[] = [];
 
+function applyPageMarks(): void {
+  const s = setupOf(sheets[active]?.name ?? "");
+  grid.setPageMarks(s.rows, s.cols, s.area);
+}
+
+function pageSetup(what: "area" | "noarea" | "break" | "nobreak" | "nobreaks"): void {
+  const name = sheets[active]?.name ?? "";
+  const r = sel();
+  if (what === "area") changeSetup(name, (s) => ({ ...s, area: r }));
+  else if (what === "noarea") changeSetup(name, (s) => ({ ...s, area: null }));
+  else if (what === "break") addPageBreak(name, r.r0, r.c0);
+  else if (what === "nobreak") removePageBreak(name, r.r0, r.c0);
+  else clearPageBreaks(name);
+  say(
+    {
+      area: "Print area set. Only these cells are printed (not saved in the file).",
+      noarea: "The whole sheet prints again.",
+      break: "Page break inserted above this row and left of this column (not saved in the file; rows added later do not move it).",
+      nobreak: "Page break removed.",
+      nobreaks: "All page breaks of this sheet removed.",
+    }[what],
+  );
+}
+
+onSetupChange(applyPageMarks);
+
 async function refreshObjects(): Promise<void> {
+  applyPageMarks();
   const sheet = active;
   try {
     const [charts, t, rules, lay, links, notes, pics] = await Promise.all([engine.charts(sheet), engine.tables(sheet), engine.validations(sheet), engine.layout(sheet, 512), engine.links(sheet), engine.notes(sheet), engine.pictures(sheet)]);
@@ -1799,6 +1828,29 @@ function setup(): void {
       { separator: true },
       { label: "Unmerge cells", run: () => void mergeCells("unmerge") },
     ], "Merge");
+  });
+  try {
+    if (localStorage.getItem("gr-sheet-gridlines") === "0") {
+      grid.setGridlines(false);
+      $("v-grid").setAttribute("aria-pressed", "false");
+    }
+  } catch {
+    /* no stored choice */
+  }
+  click("v-area", async () => pageSetup("area"));
+  click("v-noarea", async () => pageSetup("noarea"));
+  click("v-pbreak", async () => pageSetup("break"));
+  click("v-nopbreak", async () => pageSetup("nobreak"));
+  click("v-nopbreaks", async () => pageSetup("nobreaks"));
+  click("v-grid", async () => {
+    const on = !grid.showsGridlines;
+    grid.setGridlines(on);
+    $("v-grid").setAttribute("aria-pressed", String(on));
+    try {
+      localStorage.setItem("gr-sheet-gridlines", on ? "1" : "0");
+    } catch {
+      /* only a convenience */
+    }
   });
   $("v-freeze").addEventListener("click", (e) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();

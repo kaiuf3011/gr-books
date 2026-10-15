@@ -144,6 +144,8 @@ export class Grid {
   private pal = palette();
   private dpr = window.devicePixelRatio || 1;
   private zoom = 1;
+  private gridlines = true;
+  private pageMarks: { rows: number[]; cols: number[]; area: Range | null } = { rows: [], cols: [], area: null };
   private width = 0;
   private height = 0;
   private frame = 0;
@@ -334,6 +336,22 @@ export class Grid {
     this.canvas.height = Math.max(1, Math.floor(this.host.clientHeight * this.dpr));
     this.canvas.style.width = `${this.host.clientWidth}px`;
     this.canvas.style.height = `${this.host.clientHeight}px`;
+    this.redraw();
+  }
+
+  /** Shows or hides the lines between cells. */
+  setGridlines(on: boolean): void {
+    this.gridlines = on;
+    this.redraw();
+  }
+
+  get showsGridlines(): boolean {
+    return this.gridlines;
+  }
+
+  /** The manual page breaks (a row or column number each) and the print area, drawn as dashed lines. */
+  setPageMarks(rows: number[], cols: number[], area: Range | null): void {
+    this.pageMarks = { rows, cols, area };
     this.redraw();
   }
 
@@ -1291,7 +1309,7 @@ export class Grid {
         ctx.moveTo(x, q.y0);
         ctx.lineTo(x, q.y1);
       }
-      ctx.stroke();
+      if (this.gridlines) ctx.stroke();
       const b = this.blocks.get(q.key) as Loaded | undefined;
       const near = this.merges.filter((m) => m.r0 <= q.r1 && m.r1 >= q.r0 && m.c0 <= q.c1 && m.c1 >= q.c0);
       if (b && b.sheet === this.sheet) this.paintCells(b, q, v, near);
@@ -1317,7 +1335,43 @@ export class Grid {
       }
       ctx.stroke();
     }
+    this.paintPageMarks(v);
     this.paintHeaders(panes, v);
+  }
+
+  /** Manual page breaks and the print area, as dashed lines over the cells. */
+  private paintPageMarks(v: { x: number; y: number }): void {
+    const { ctx, pal: p } = this;
+    const m = this.pageMarks;
+    if (!m.rows.length && !m.cols.length && !m.area) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(HEADER_W, HEADER_H, this.width - HEADER_W, this.height - HEADER_H);
+    ctx.clip();
+    ctx.strokeStyle = p.accent;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    for (const r of m.rows) {
+      const y = Math.round(this.rowY(r, v.y)) - 0.5;
+      ctx.moveTo(HEADER_W, y);
+      ctx.lineTo(this.width, y);
+    }
+    for (const c of m.cols) {
+      const x = Math.round(this.colX(c, v.x)) - 0.5;
+      ctx.moveTo(x, HEADER_H);
+      ctx.lineTo(x, this.height);
+    }
+    ctx.stroke();
+    if (m.area) {
+      ctx.globalAlpha = 0.7;
+      ctx.lineWidth = 2;
+      const a = m.area;
+      const x0 = this.colX(a.c0, v.x);
+      const y0 = this.rowY(a.r0, v.y);
+      ctx.strokeRect(x0, y0, this.colEnd(a.c1, v.x) - x0, this.rowEnd(a.r1, v.y) - y0);
+    }
+    ctx.restore();
   }
 
   private paintCells(b: Loaded, q: Pane, v: { x: number; y: number }, merged: Range[]): void {

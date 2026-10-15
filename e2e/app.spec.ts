@@ -750,3 +750,56 @@ test("dragging the border of the selection moves the cells; the format painter c
   await expect(page.locator("#f-bold")).toHaveAttribute("aria-pressed", "true");
   expect(problems).toEqual([]);
 });
+
+test("print area, manual page breaks, header text and hidden gridlines", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    let t = "Name\tV";
+    for (let i = 1; i <= 9; i++) t += `\nRow${i}\t${i}`;
+    const dt = new DataTransfer();
+    dt.setData("text/plain", t);
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator("#namebox")).toHaveValue("A1:B10");
+  await page.locator("[data-tab=view]").click();
+  const status = page.locator("dialog.print-dialog [role=status]");
+  const preview = async () => {
+    await page.keyboard.press("Control+p");
+    await expect(page.locator("dialog.print-dialog")).toBeVisible();
+  };
+
+  // a page break above row 6 makes two pages from a one page sheet
+  await goTo(page, "A6");
+  await page.locator("#v-pbreak").click();
+  await preview();
+  await expect(status).toHaveText("2 pages.");
+  await expect(page.locator(".pv-wrap").nth(1)).toContainText("Row5");
+  await expect(page.locator(".pv-wrap").first()).not.toContainText("Row5");
+  await page.getByRole("button", { name: "Close" }).click();
+  await goTo(page, "A6");
+  await page.locator("#v-nopbreak").click();
+
+  // a print area of A1:B3 prints only those cells
+  await goTo(page, "A1:B3");
+  await page.locator("#v-area").click();
+  await preview();
+  await expect(status).toHaveText("1 page.");
+  await expect(page.locator(".pv-wrap").first()).toContainText("Row2");
+  await expect(page.locator(".pv-wrap").first()).not.toContainText("Row3");
+
+  // header text with the sheet name and page number filled in
+  await page.locator("dialog.print-dialog summary").click();
+  await page.getByLabel("Header, middle").fill("Report &[Sheet] &[Page]/&[Pages]");
+  await expect(page.locator(".pv-wrap .pp-header").first()).toHaveText(/Report Sheet1 1\/1/);
+  await page.getByRole("button", { name: "Close" }).click();
+
+  // hiding the gridlines on screen is kept and can be switched back
+  await page.locator("#v-grid").click();
+  await expect(page.locator("#v-grid")).toHaveAttribute("aria-pressed", "false");
+  await page.locator("#v-grid").click();
+  await expect(page.locator("#v-grid")).toHaveAttribute("aria-pressed", "true");
+  expect(problems).toEqual([]);
+});

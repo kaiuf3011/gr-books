@@ -12,7 +12,9 @@ import {
   type ScaleMode,
   DEFAULT_PRINT,
   PAPER_NAMES,
+  breakIndexes,
   chooseScale,
+  fillTokens,
   floatBox,
   geometry,
   makeColStart,
@@ -22,6 +24,7 @@ import {
   totalOf,
 } from "./paging";
 import { type Range, colName, rangeName } from "./refs";
+import { setupOf } from "./printsetup";
 
 const ROW_PX = 22;
 const HEAD_W = 40;
@@ -56,6 +59,9 @@ interface Job {
   floats: { x: number; y: number; w: number; h: number; src: string; alt: string }[];
   colStart: (c: number) => number;
   rowTop: (r: number) => number;
+  /** Indexes (into rows and cols) where a manual page break starts a new page. */
+  breakRows: Set<number>;
+  breakCols: Set<number>;
 }
 
 const PRINT_COLORS: ChartColors = { bg: "#ffffff", text: "#222222", grid: "#d9d9d9", accent: "#4472c4" };
@@ -159,7 +165,7 @@ async function loadJob(ctx: PrintContext, sheet: number, wanted: Range | null): 
     const bytes = await engine.pictureData(sheet, i);
     floats.push({ ...box, src: await dataUrl(bytes, `image/${info.format}`), alt: info.description || info.name });
   }
-  return { sheet, name: ctx.sheets()[sheet]?.name ?? "", r0: r.r0, c0: r.c0, block, rows: rowsShown, cols: colsShown, rowH, colW, merges: lay.merges, tables: tableRects, floats, colStart, rowTop };
+  return { sheet, name: ctx.sheets()[sheet]?.name ?? "", r0: r.r0, c0: r.c0, block, rows: rowsShown, cols: colsShown, rowH, colW, merges: lay.merges, tables: tableRects, floats, colStart, rowTop, breakRows: breakIndexes(setupOf(ctx.sheets()[sheet]?.name ?? "").rows, rowsShown), breakCols: breakIndexes(setupOf(ctx.sheets()[sheet]?.name ?? "").cols, colsShown) };
 }
 
 const EDGE_PX: Record<string, string> = { thin: "1px", hair: "1px", medium: "2px", thick: "3px", double: "3px" };
@@ -282,14 +288,23 @@ function pageHtml(job: Job, o: PrintOptions, g: Geometry, scale: number, spec: P
   section.style.setProperty("--pp-grid", grid);
   const dx = o.centre ? Math.max(0, (g.contentW - bodyW * scale) / 2) : 0;
   section.innerHTML = `<div class="pp-clip" style="left:${g.left + dx}px;top:${g.top}px;width:${g.contentW - dx}px;height:${g.contentH}px"><div class="pp-body" style="transform:scale(${scale});width:${bodyW}px;height:${bodyH}px">${html}</div></div>`;
+  const vars = { page: no, pages: total, date: new Date().toLocaleDateString(), file: docName, sheet: job.name };
+  const line = (cls: string, parts: string[]) => {
+    const el = document.createElement("div");
+    el.className = `pp-foot ${cls}`;
+    el.style.left = `${g.left}px`;
+    el.style.width = `${g.contentW}px`;
+    el.innerHTML = parts.map((t) => `<span>${esc(fillTokens(t, vars))}</span>`).join("");
+    return el;
+  };
+  if (o.headerL || o.headerC || o.headerR) {
+    const head = line("pp-header", [o.headerL, o.headerC, o.headerR]);
+    head.style.top = `${Math.max(8, g.top / 2 - 6)}px`;
+    section.append(head);
+  }
   if (o.footer) {
-    const foot = document.createElement("div");
-    foot.className = "pp-foot";
-    foot.style.left = `${g.left}px`;
-    foot.style.width = `${g.contentW}px`;
+    const foot = line("pp-footer", [o.footerL, o.footerC, o.footerR]);
     foot.style.bottom = `${Math.max(8, g.top / 2 - 6)}px`;
-    const date = new Date().toLocaleDateString();
-    foot.innerHTML = `<span>${esc(docName)} – ${esc(job.name)}</span><span>Page ${no} of ${total}</span><span>${esc(date)}</span>`;
     section.append(foot);
   }
   return section;
@@ -305,7 +320,7 @@ export function buildPages(jobs: Job[], o: PrintOptions, docName: string): HTMLE
     const totalH = totalOf(job.rowH) + (head ? HEAD_H : 0);
     const scale = chooseScale(o, g, totalW, totalH);
     const titleH = o.titleRow && job.rowH.length > 1 ? job.rowH[0] : 0;
-    for (const spec of paginate(job.colW, job.rowH, g.contentW / scale, g.contentH / scale, head ? HEAD_W : 0, head ? HEAD_H : 0, titleH)) specs.push({ job, scale, spec });
+    for (const spec of paginate(job.colW, job.rowH, g.contentW / scale, g.contentH / scale, head ? HEAD_W : 0, head ? HEAD_H : 0, titleH, job.breakRows, job.breakCols)) specs.push({ job, scale, spec });
   }
   return specs.map((s, i) => pageHtml(s.job, o, g, s.scale, s.spec, i + 1, specs.length, docName));
 }
@@ -340,6 +355,31 @@ function check(label: string, value: boolean, on: (v: boolean) => void): HTMLEle
   s.textContent = label;
   l.append(c, s);
   return l;
+}
+
+/** Six text boxes for the header and the footer: left, middle and right. */
+function headerFooterFields(o: PrintOptions, on: () => void): HTMLElement {
+  const d = document.createElement("details");
+  const s = document.createElement("summary");
+  s.textContent = "Text of the header and footer";
+  d.append(s);
+  const hint = document.createElement("p");
+  hint.className = "muted";
+  hint.textContent = "Write &[Page], &[Pages], &[Date], &[File] or &[Sheet] to have them filled in.";
+  d.append(hint);
+  const keys: [keyof PrintOptions, string][] = [["headerL", "Header, left"], ["headerC", "Header, middle"], ["headerR", "Header, right"], ["footerL", "Footer, left"], ["footerC", "Footer, middle"], ["footerR", "Footer, right"]];
+  for (const [k, label] of keys) {
+    const i = document.createElement("input");
+    i.type = "text";
+    i.value = String(o[k]);
+    i.setAttribute("aria-label", label);
+    i.addEventListener("input", () => {
+      (o as unknown as Record<string, string>)[k] = i.value;
+      on();
+    });
+    d.append(field(label, i));
+  }
+  return d;
 }
 
 export function openPrint(ctx: PrintContext): void {
@@ -381,7 +421,9 @@ export function openPrint(ctx: PrintContext): void {
     check("Print the grid lines", o.gridlines, (v) => ((o.gridlines = v), redraw())),
     check("Print row numbers and column letters", o.headings, (v) => ((o.headings = v), redraw())),
     check("Repeat the first row on every page", o.titleRow, (v) => ((o.titleRow = v), redraw())),
-    check("Footer with the page number and date", o.footer, (v) => ((o.footer = v), redraw())),
+    check("Use the print area of the sheet (View ▸ Set print area)", o.useArea, (v) => ((o.useArea = v), redraw())),
+    check("Footer", o.footer, (v) => ((o.footer = v), redraw())),
+    headerFooterFields(o, () => redraw()),
     check("Centre across the page", o.centre, (v) => ((o.centre = v), redraw())),
     info,
   );
@@ -407,7 +449,7 @@ export function openPrint(ctx: PrintContext): void {
 
   let seq = 0;
   async function jobsFor(): Promise<Job[]> {
-    const key = o.scope === "selection" ? `sel:${rangeName(ctx.selection())}` : o.scope;
+    const key = o.scope === "selection" ? `sel:${rangeName(ctx.selection())}` : `${o.scope}:${o.useArea}`;
     const hit = jobsCache.get(key);
     if (hit) return hit;
     const list: Job[] = [];
@@ -415,11 +457,12 @@ export function openPrint(ctx: PrintContext): void {
       const sheets = ctx.sheets();
       for (let s = 0; s < sheets.length; s++) {
         if (sheets[s].hidden) continue;
-        const j = await loadJob(ctx, s, null);
+        const j = await loadJob(ctx, s, o.useArea ? setupOf(sheets[s].name).area : null);
         if (j) list.push(j);
       }
     } else {
-      const j = await loadJob(ctx, ctx.active(), o.scope === "selection" ? ctx.selection() : null);
+      const area = o.scope === "sheet" && o.useArea ? setupOf(ctx.sheets()[ctx.active()]?.name ?? "").area : null;
+      const j = await loadJob(ctx, ctx.active(), o.scope === "selection" ? ctx.selection() : area);
       if (j) list.push(j);
     }
     jobsCache.set(key, list);

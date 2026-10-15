@@ -15,6 +15,15 @@ export interface PrintOptions {
   titleRow: boolean;
   footer: boolean;
   centre: boolean;
+  /** Print only the print area of a sheet, when it has one. */
+  useArea: boolean;
+  /** Text of the header and the footer: &[Page] &[Pages] &[Date] &[File] &[Sheet] are filled in. */
+  headerL: string;
+  headerC: string;
+  headerR: string;
+  footerL: string;
+  footerC: string;
+  footerR: string;
 }
 
 export const DEFAULT_PRINT: PrintOptions = {
@@ -29,7 +38,34 @@ export const DEFAULT_PRINT: PrintOptions = {
   titleRow: true,
   footer: true,
   centre: false,
+  useArea: true,
+  headerL: "",
+  headerC: "",
+  headerR: "",
+  footerL: "&[File] – &[Sheet]",
+  footerC: "Page &[Page] of &[Pages]",
+  footerR: "&[Date]",
 };
+
+/** Fills in the page number, date and names in the text of a header or footer. */
+export function fillTokens(text: string, v: { page: number; pages: number; date: string; file: string; sheet: string }): string {
+  return text
+    .replace(/&\[Pages\]/g, String(v.pages))
+    .replace(/&\[Page\]/g, String(v.page))
+    .replace(/&\[Date\]/g, v.date)
+    .replace(/&\[File\]/g, v.file)
+    .replace(/&\[Sheet\]/g, v.sheet);
+}
+
+/** Where manual page breaks fall in a list of the rows (or columns) that show: the index of the first item at or after each break. */
+export function breakIndexes(breaks: number[], shown: number[]): Set<number> {
+  const out = new Set<number>();
+  for (const b of breaks) {
+    const i = shown.findIndex((x) => x >= b);
+    if (i > 0) out.add(i);
+  }
+  return out;
+}
 
 /** Paper sizes in millimetres (portrait). */
 export const PAPER_MM: Record<Paper, [number, number]> = {
@@ -87,12 +123,12 @@ export function chooseScale(o: PrintOptions, g: Geometry, totalW: number, totalH
 }
 
 /** Cuts a list of sizes into runs that each fit in `limit` (a run has at least one item). `first` is room already taken. */
-export function cut(sizes: number[], limit: number, takenLater = 0, takenFirst = 0): [number, number][] {
+export function cut(sizes: number[], limit: number, takenLater = 0, takenFirst = 0, forced?: ReadonlySet<number>): [number, number][] {
   const runs: [number, number][] = [];
   let start = 0;
   let used = takenFirst;
   for (let i = 0; i < sizes.length; i++) {
-    if (i > start && used + sizes[i] > limit) {
+    if (i > start && (used + sizes[i] > limit || forced?.has(i))) {
       runs.push([start, i - 1]);
       start = i;
       used = takenLater;
@@ -115,9 +151,9 @@ export interface PageSpec {
  * Where the pages fall. Sizes are in unscaled pixels. Pages go down first, then across (as Excel does).
  * `headW` and `headH` are the size of the row and column headings (0 when they are off); `titleH` is the first row's height when it repeats.
  */
-export function paginate(widths: number[], heights: number[], availW: number, availH: number, headW: number, headH: number, titleH: number): PageSpec[] {
-  const colRuns = cut(widths, availW - headW, 0, 0);
-  const rowRuns = cut(heights, availH - headH, titleH, 0);
+export function paginate(widths: number[], heights: number[], availW: number, availH: number, headW: number, headH: number, titleH: number, rowBreaks?: ReadonlySet<number>, colBreaks?: ReadonlySet<number>): PageSpec[] {
+  const colRuns = cut(widths, availW - headW, 0, 0, colBreaks);
+  const rowRuns = cut(heights, availH - headH, titleH, 0, rowBreaks);
   const pages: PageSpec[] = [];
   for (const cols of colRuns) {
     rowRuns.forEach((rows, k) => pages.push({ rows, cols, repeatTitle: k > 0 && titleH > 0 }));

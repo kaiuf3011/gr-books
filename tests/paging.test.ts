@@ -70,3 +70,20 @@ describe("charts and pictures on a page", () => {
     expect(placeOnPage({ x: 250, y: 100, w: 50, h: 40 }, { ...page, titleH: 22, headH: 20 })).toEqual({ left: 50, top: 42 });
   });
 });
+
+import { breakIndexes, cut as cutRuns, fillTokens } from "../src/paging";
+
+describe("manual page breaks and header text", () => {
+  it("starts a new page at a forced break even when there is room", () => {
+    expect(cutRuns([10, 10, 10, 10], 1000, 0, 0, new Set([2]))).toEqual([[0, 1], [2, 3]]);
+  });
+  it("finds where the breaks fall among the rows that show", () => {
+    // rows 3 and 4 are hidden: a break above row 4 falls before the first row shown after it
+    expect([...breakIndexes([4, 7], [0, 1, 2, 5, 6, 7, 8])]).toEqual([3, 5]);
+    expect(breakIndexes([0], [0, 1]).size).toBe(0);
+  });
+  it("fills in the page number, date and names", () => {
+    const v = { page: 2, pages: 5, date: "1/2/2026", file: "Sales", sheet: "Q1" };
+    expect(fillTokens("&[File] – &[Sheet]: &[Page]/&[Pages] &[Date]", v)).toBe("Sales – Q1: 2/5 1/2/2026");
+  });
+});
