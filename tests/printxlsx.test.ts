@@ -67,3 +67,28 @@ describe("print settings in a file", () => {
     expect(await readPrint(plain)).toEqual({ sheets: [], options: {} });
   });
 });
+
+describe("tab colours", () => {
+  it("are written into the file and read back (the engine drops them by itself)", async () => {
+    const m = new Model("Book", "en", "UTC", "en");
+    m.newSheet();
+    m.setSheetColor(1, "#2E75B6" as never);
+    const plain = m.toXlsx();
+    expect(await readPrint(plain)).toEqual({ sheets: [], options: {} }); // lost by the engine
+    const props = (m.getWorksheetsProperties() as { color?: string }[]).map((x) => x.color || undefined);
+    expect(props).toEqual([undefined, "#2E75B6"]);
+    const out = await writePrint(plain, { sheets: [], options: look, tabColors: props });
+    expect(textOf((await readZip(out)).files.get("xl/worksheets/sheet2.xml")!)).toContain('<tabColor rgb="FF2E75B6"/>');
+    expect((await readPrint(out)).tabColors).toEqual([undefined, "#2E75B6"]);
+    expect(Model.fromXlsx(out, "Book", "en", "UTC", "en").getFormattedCellValue(0, 1, 1)).toBe("");
+  });
+  it("can be cleared with an empty colour, and names survive a save", () => {
+    const m = new Model("Book", "en", "UTC", "en");
+    m.setSheetColor(0, "#FF0000" as never);
+    m.setSheetColor(0, "" as never);
+    expect((m.getWorksheetsProperties() as { color?: string }[])[0].color || undefined).toBeUndefined();
+    m.newDefinedName("Total", null, "Sheet1!$A$1:$A$3");
+    const again = Model.fromXlsx(m.toXlsx(), "Book", "en", "UTC", "en");
+    expect(again.getDefinedNameList()).toEqual([{ name: "Total", formula: "Sheet1!$A$1:$A$3" }]);
+  });
+});

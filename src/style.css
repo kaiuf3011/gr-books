@@ -913,3 +913,21 @@ dialog::backdrop {
     display: none;
   }
 }
+
+.names {
+  display: grid;
+  gap: 6px;
+  min-width: 360px;
+}
+.names-row {
+  display: grid;
+  grid-template-columns: minmax(80px, 1fr) 2fr auto;
+  gap: 10px;
+  align-items: center;
+}
+.names-row span {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

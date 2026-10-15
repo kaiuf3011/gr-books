@@ -5,10 +5,12 @@ import wasmUrl from "./engine-wasm/wasm_bg.wasm?url";
 import { decode, guessSeparator, parse, stringify } from "./csv";
 import type { Block, Deco, Kind, Look, Opened, SheetInfo } from "./engine";
 import { makeObjectOps } from "./objects";
+import { makeSheetOps } from "./sheetops";
 import { makeExtraOps } from "./extraops";
 import { makeFilterOps } from "./filterops";
 import { makeLayoutOps } from "./layoutops";
 import { makeRuleOps } from "./ruleops";
+import { DEFAULT_PRINT } from "./paging";
 import { type PrintInfo, readPrint, writePrint } from "./printxlsx";
 import type { Range } from "./refs";
 
@@ -26,7 +28,7 @@ function m(): Model {
 }
 
 function sheetsOf(): SheetInfo[] {
-  return (m().getWorksheetsProperties() as { name: string; state: string }[]).map((s) => ({ name: s.name, hidden: s.state !== "visible" }));
+  return (m().getWorksheetsProperties() as { name: string; state: string; color?: string }[]).map((s) => ({ name: s.name, hidden: s.state !== "visible", color: s.color || undefined }));
 }
 
 const area = (sheet: number, r: Range) => ({ sheet, row: r.r0 + 1, column: r.c0 + 1, width: r.c1 - r.c0 + 1, height: r.r1 - r.r0 + 1 });
@@ -90,8 +92,15 @@ const ops: Record<string, (...a: never[]) => unknown> = {
   newBook: () => fresh(new Model("Book1", "en", "UTC", "en")),
   open: async (name: string, bytes: Uint8Array) => {
     if (isZip(bytes)) {
-      const opened = fresh(Model.fromXlsx(bytes, name.replace(/\.[^.]+$/, ""), "en", "UTC", "en"));
-      return { ...opened, print: await readPrint(bytes) };
+      let opened = fresh(Model.fromXlsx(bytes, name.replace(/\.[^.]+$/, ""), "en", "UTC", "en"));
+      const print = await readPrint(bytes);
+      if (print.tabColors?.some(Boolean)) {
+        // the engine does not read tab colours from a file: they are set now, and are not an Undo step
+        print.tabColors.forEach((c, i) => c && m().setSheetColor(i, c as never));
+        model = withoutHistory(m());
+        opened = { ...opened, sheets: sheetsOf() };
+      }
+      return { ...opened, print };
     }
     return openCsv(name, bytes);
   },
@@ -100,7 +109,8 @@ const ops: Record<string, (...a: never[]) => unknown> = {
   xlsx: async (print?: PrintInfo) => {
     m().fixTableHeadings();
     const bytes = m().toXlsx();
-    return print ? writePrint(bytes, print) : bytes;
+    const tabColors = (m().getWorksheetsProperties() as { color?: string }[]).map((s) => s.color || undefined);
+    return writePrint(bytes, { ...(print ?? { sheets: [], options: { ...DEFAULT_PRINT } }), tabColors });
   },
   csv: (sheet: number) => {
     const [rows, cols] = m().getUsedExtent(sheet);
@@ -394,7 +404,7 @@ const ops: Record<string, (...a: never[]) => unknown> = {
   },
 };
 
-Object.assign(ops, makeObjectOps(m, () => sheetsOf().map((s) => s.name)), makeRuleOps(m), makeLayoutOps(m), makeFilterOps(m), makeExtraOps(m));
+Object.assign(ops, makeObjectOps(m, () => sheetsOf().map((s) => s.name)), makeRuleOps(m), makeLayoutOps(m), makeFilterOps(m), makeExtraOps(m), makeSheetOps(m));
 
 ctx.onmessage = async (e: MessageEvent<{ id: number; op: string; args: unknown[] }>) => {
   const { id, op, args } = e.data;

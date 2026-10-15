@@ -929,3 +929,59 @@ test("a new version of the app is offered, not forced, and takes over after Relo
   await expect(note).toBeHidden();
   expect(first).toContain("sw.js");
 });
+
+test("names, tab colours, hidden sheets and grid lines are kept in the .xlsx file", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await goTo(page, "B2");
+  await page.keyboard.type("1\n2\n");
+  await goTo(page, "B2:B3");
+  await page.locator("[data-tab=insert]").click();
+  await page.locator("#s-names").click();
+  await page.getByRole("button", { name: "New name…" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Sales");
+  await expect(page.getByLabel("Refers to")).toHaveValue("Sheet1!$B$2:$B$3");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.locator("#status")).toContainText("Named Sales");
+  await expect(page.locator("dialog.info .names-row b")).toHaveText("Sales"); // the list opens again, with the new name
+  await page.getByRole("button", { name: "Close" }).click();
+  await goTo(page, "D1");
+  await page.keyboard.type("=SUM(Sales)\n");
+  await goTo(page, "D1");
+  await expect(page.locator("#formula")).toHaveValue("=SUM(Sales)");
+  await goTo(page, "Sales");
+  await expect(page.locator("#namebox")).toHaveValue("B2:B3");
+
+  // a second sheet; the first gets a colour; grid lines off on it
+  await page.getByRole("button", { name: "Add a sheet" }).click();
+  await page.locator("#tabs button", { hasText: "Sheet1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Tab colour…" }).click();
+  await page.locator('input[type=color][style*="-100px"]').fill("#ff0000");
+  await expect(page.locator("#tabs button", { hasText: "Sheet1" })).toHaveCSS("box-shadow", /rgb\(255, 0, 0\)/);
+  await page.locator("#tabs button", { hasText: "Sheet2" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Hide" }).click();
+  await expect(page.locator("#tabs button", { hasText: "Sheet2" })).toHaveCount(0);
+  await page.locator("[data-tab=view]").click();
+  await page.locator("#v-grid").click();
+  await expect(page.locator("#v-grid")).toHaveAttribute("aria-pressed", "false");
+
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const bytes = readFileSync((await saved.path())!);
+  await page.reload();
+  await expect(page.locator("#status")).toContainText("Ready");
+  await page.locator("#file-input").setInputFiles({ name: "kept.xlsx", mimeType: "application/octet-stream", buffer: bytes });
+  await expect(page.locator("#status")).toContainText("Opened kept.xlsx");
+  await expect(page.locator("#tabs button", { hasText: "Sheet1" })).toHaveCSS("box-shadow", /rgb\(255, 0, 0\)/);
+  await expect(page.locator("#tabs button", { hasText: "Sheet2" })).toHaveCount(0);
+  await expect(page.locator("#v-grid")).toHaveAttribute("aria-pressed", "false");
+  await goTo(page, "Sales");
+  await expect(page.locator("#namebox")).toHaveValue("B2:B3");
+  await goTo(page, "D1");
+  await expect(page.locator("#formula")).toHaveValue("=SUM(Sales)");
+  // the hidden sheet can be shown again
+  await page.locator("#tabs button", { hasText: "Sheet1" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Show “Sheet2”/ }).click();
+  await expect(page.locator("#tabs button", { hasText: "Sheet2" })).toHaveCount(1);
+  expect(problems).toEqual([]);
+});

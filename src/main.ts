@@ -14,6 +14,7 @@ import { createRulesUi } from "./rulesui";
 import { AGGREGATES, type Aggregate } from "./pivot";
 import { setupPwa } from "./pwa";
 import { type Cell, type Range, MAX_COLS, MAX_ROWS, cellName, clamp, parseCell, parseRange, rangeName } from "./refs";
+import { resolveName, showNames } from "./namesui";
 import { openPalette } from "./palette";
 import type { ReadPrint } from "./printxlsx";
 import { addPageBreak, changeSetup, clearPageBreaks, onSetupChange, removePageBreak, resetSetups, setupOf } from "./printsetup";
@@ -93,6 +94,7 @@ function renderTabs(): void {
     if (s.hidden) return;
     const b = document.createElement("button");
     b.textContent = s.name;
+    if (s.color) b.style.boxShadow = `inset 0 -3px 0 ${s.color}`;
     b.setAttribute("aria-current", String(i === active));
     b.addEventListener("click", () => void showSheet(i));
     b.addEventListener("dblclick", () => void renameSheet(i));
@@ -101,6 +103,10 @@ function renderTabs(): void {
       showMenu(e.clientX, e.clientY, [
         { label: "Rename…", run: () => void renameSheet(i) },
         { label: "Duplicate", run: () => void sheetOp(() => engine.duplicateSheet(i)) },
+        { label: "Tab colour…", run: () => void pickTabColor(i) },
+        { label: "No tab colour", run: () => void setTabColor(i, ""), disabled: !s.color },
+        { label: "Hide", run: () => void sheetOp(async () => (await engine.hideSheet(i), engine.sheets())), disabled: sheets.filter((x) => !x.hidden).length < 2 },
+        ...sheets.flatMap((h, k) => (h.hidden ? [{ label: `Show “${h.name}”`, run: () => void sheetOp(async () => (await engine.unhideSheet(k), engine.sheets())) }] : [])),
         { label: "Delete", run: () => void deleteSheet(i), disabled: sheets.filter((x) => !x.hidden).length < 2 },
       ]);
     });
@@ -118,11 +124,28 @@ function renderTabs(): void {
   nav.append(add);
 }
 
+function pickTabColor(i: number): void {
+  const input = document.createElement("input");
+  input.type = "color";
+  input.value = sheets[i]?.color ?? "#2e75b6";
+  input.style.cssText = "position:fixed;left:-100px;top:0;opacity:0";
+  input.addEventListener("change", () => void setTabColor(i, input.value).then(() => input.remove()));
+  input.addEventListener("cancel", () => input.remove());
+  document.body.append(input);
+  input.click();
+}
+
+async function setTabColor(i: number, color: string): Promise<void> {
+  await sheetOp(async () => (await engine.tabColor(i, color), engine.sheets()));
+}
+
 async function sheetOp(f: () => Promise<SheetInfo[]>): Promise<void> {
   try {
     if (grid.isEditing) grid.commit();
     sheets = await f();
     if (active >= sheets.length) active = sheets.length - 1;
+    // hiding the sheet that is shown moves to the nearest sheet that shows
+    if (sheets[active]?.hidden) active = Math.max(0, [...sheets.keys()].filter((k) => !sheets[k].hidden).sort((x, y) => Math.abs(x - active) - Math.abs(y - active))[0] ?? 0);
     renderTabs();
     await showSheet(active);
     setDirty(true);
@@ -149,7 +172,17 @@ async function showSheet(i: number): Promise<void> {
   active = i;
   renderTabs();
   await grid.setSheet(i);
+  void applyGridlines();
   void refreshObjects();
+}
+
+/** Each sheet remembers whether its grid lines show (and the file keeps it). */
+async function applyGridlines(): Promise<void> {
+  const sheet = active;
+  const on = await engine.gridlines(sheet).catch(() => true);
+  if (sheet !== active) return;
+  grid.setGridlines(on);
+  $("v-grid").setAttribute("aria-pressed", String(on));
 }
 
 /** A new workbook has been loaded into the engine: show it. */
@@ -161,6 +194,7 @@ async function show(opened: { sheets: SheetInfo[]; note: string; print?: ReadPri
   active = Math.max(0, sheets.findIndex((s) => !s.hidden));
   renderTabs();
   await grid.setSheet(active);
+  void applyGridlines();
   void refreshObjects();
   setDirty(d.dirty);
   if (!d.dirty) refreshTitle();
@@ -884,10 +918,18 @@ async function commitBar(dr: number): Promise<void> {
   grid.focus();
 }
 
-function goTo(text: string): void {
-  const r = parseRange(text.trim());
+async function goTo(text: string): Promise<void> {
+  let r = parseRange(text.trim());
   if (!r) {
-    say(`“${text}” is not a cell such as B7 or a range such as A1:C5.`, true);
+    // a name given to cells (Names…) works here too
+    const named = await resolveName(engine, sheets, active, text).catch(() => null);
+    if (named) {
+      if (named.sheet !== active) await showSheet(named.sheet);
+      r = named.r;
+    }
+  }
+  if (!r) {
+    say(`“${text}” is not a cell such as B7, a range such as A1:C5, or a name from Names….`, true);
     void refreshNameBox();
     return;
   }
@@ -1867,14 +1909,6 @@ function setup(): void {
       { label: "Unmerge cells", run: () => void mergeCells("unmerge") },
     ], "Merge");
   });
-  try {
-    if (localStorage.getItem("gr-sheet-gridlines") === "0") {
-      grid.setGridlines(false);
-      $("v-grid").setAttribute("aria-pressed", "false");
-    }
-  } catch {
-    /* no stored choice */
-  }
   click("v-area", async () => pageSetup("area"));
   click("v-noarea", async () => pageSetup("noarea"));
   click("v-pbreak", async () => pageSetup("break"));
@@ -1882,14 +1916,12 @@ function setup(): void {
   click("v-nopbreaks", async () => pageSetup("nobreaks"));
   click("v-grid", async () => {
     const on = !grid.showsGridlines;
+    await engine.setGridlines(active, on);
     grid.setGridlines(on);
     $("v-grid").setAttribute("aria-pressed", String(on));
-    try {
-      localStorage.setItem("gr-sheet-gridlines", on ? "1" : "0");
-    } catch {
-      /* only a convenience */
-    }
+    setDirty(true);
   });
+  click("s-names", () => showNames({ engine, sheets: () => sheets, active: () => active, selection: () => sel(), changed, say: (m, e) => say(m, e) }));
   $("v-freeze").addEventListener("click", (e) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     showMenu(r.left, r.bottom, [

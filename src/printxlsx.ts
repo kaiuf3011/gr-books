@@ -16,12 +16,15 @@ export type PrintLook = Pick<PrintOptions, "orientation" | "paper" | "gridlines"
 export interface PrintInfo {
   sheets: SheetPrint[];
   options: PrintLook;
+  /** The colour of each sheet's tab ("#RRGGBB"), by position; the engine does not write it. */
+  tabColors?: (string | undefined)[];
 }
 
 /** What a file said about printing, for the sheets that said something. `options` holds only what the file set. */
 export interface ReadPrint {
   sheets: SheetPrint[];
   options: Partial<PrintLook>;
+  tabColors?: (string | undefined)[];
 }
 
 const PAPER_CODE: Record<Paper, number> = { letter: 1, legal: 5, a3: 8, a4: 9 };
@@ -146,7 +149,7 @@ function sheetFiles(workbook: string, rels: string): { name: string; path: strin
 export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uint8Array> {
   // most files have nothing to add: then the (possibly large) file is not even opened
   const general = sheetPieces(undefined, info.options);
-  if (!general.before && !general.after && !info.sheets.some((x) => x.area || x.rows.length || x.cols.length)) return xlsx;
+  if (!general.before && !general.after && !info.sheets.some((x) => x.area || x.rows.length || x.cols.length) && !info.tabColors?.some(Boolean)) return xlsx;
   const z = await readZip(xlsx);
   const wbBytes = z.files.get("xl/workbook.xml");
   const relBytes = z.files.get("xl/_rels/workbook.xml.rels");
@@ -160,8 +163,17 @@ export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uin
     const file = z.files.get(s.path);
     if (!file) return;
     const { before, after } = sheetPieces(mine, info.options);
-    if (before || after) {
+    const tab = /^#[0-9a-fA-F]{6}$/.test(info.tabColors?.[index] ?? "") ? `<tabColor rgb="FF${info.tabColors![index]!.slice(1).toUpperCase()}"/>` : "";
+    if (tab) {
       let xml = textOf(file);
+      xml = xml.replace(/<sheetPr\b[^>]*\/>/, (m) => `${m.slice(0, -2)}>${tab}</sheetPr>`);
+      if (!/<sheetPr\b/.test(xml)) xml = xml.replace(/(<worksheet\b[^>]*>)/, `$1<sheetPr>${tab}</sheetPr>`);
+      else if (!xml.includes(tab)) xml = xml.replace(/(<sheetPr\b[^>]*>)(?!<tabColor)/, `$1${tab}`);
+      z.files.set(s.path, bytesOf(xml));
+      changed = true;
+    }
+    if (before || after) {
+      let xml = textOf(z.files.get(s.path) ?? file);
       for (const t of ["printOptions", "pageSetup", "headerFooter", "rowBreaks", "colBreaks"]) xml = strip(xml, t);
       const margins = /<pageMargins\b[^>]*\/>/.exec(xml);
       if (margins) {
@@ -189,6 +201,7 @@ export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uin
 /** What an .xlsx file says about printing. */
 export async function readPrint(xlsx: Uint8Array): Promise<ReadPrint> {
   const out: ReadPrint = { sheets: [], options: {} };
+  const tabs: (string | undefined)[] = [];
   try {
     const z = await readZip(xlsx);
     const wbBytes = z.files.get("xl/workbook.xml");
@@ -208,6 +221,8 @@ export async function readPrint(xlsx: Uint8Array): Promise<ReadPrint> {
       const file = z.files.get(s.path);
       if (!file) return;
       const xml = textOf(file);
+      const tc = /<tabColor\b[^>]*\srgb="([0-9A-Fa-f]{8})"/.exec(xml);
+      tabs[index] = tc ? `#${tc[1].slice(2).toUpperCase()}` : undefined;
       const ids = (tag: string) => {
         const m = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`).exec(xml);
         return m ? [...m[1].matchAll(/<brk\b[^>]*>/g)].map((b) => Number(attr(b[0], "id"))).filter((n) => Number.isInteger(n) && n > 0) : [];
@@ -238,5 +253,6 @@ export async function readPrint(xlsx: Uint8Array): Promise<ReadPrint> {
   } catch {
     /* a file whose print settings cannot be read is opened without them */
   }
+  if (tabs.some(Boolean)) out.tabColors = tabs;
   return out;
 }

@@ -6,6 +6,7 @@ import type { Layout } from "./layoutops";
 import type { PivotLayout } from "./pivot";
 import type { CfRuleInput, CfView, Validation, ValidationResult } from "./rules";
 import type { PrintInfo, ReadPrint } from "./printxlsx";
+import type { NameInfo } from "./sheetops";
 import type { Range } from "./refs";
 
 export interface Look {
@@ -56,6 +57,8 @@ export interface Block {
 export interface SheetInfo {
   name: string;
   hidden: boolean;
+  /** The colour of the sheet's tab, "#RRGGBB". */
+  color?: string;
 }
 
 export interface Opened {
@@ -180,6 +183,14 @@ export class Engine {
   pasteSpecial = (sheet: number, r: Range, kind: string, transpose: boolean) => this.call<Range>("pasteSpecial", sheet, r, kind, transpose);
   supportedFunctions = (names: string[]) => this.call<string[]>("supportedFunctions", names);
   fillTo = (sheet: number, r: Range, direction: "rows" | "cols", to: number) => this.call<void>("fillTo", sheet, r, direction, to);
+  names = () => this.call<NameInfo[]>("names");
+  addName = (name: string, scope: number | null, formula: string) => this.call<void>("addName", name, scope, formula);
+  deleteName = (name: string, scope: number | null) => this.call<void>("deleteName", name, scope);
+  tabColor = (sheet: number, color: string) => this.call<void>("tabColor", sheet, color);
+  hideSheet = (sheet: number) => this.call<void>("hideSheet", sheet);
+  unhideSheet = (sheet: number) => this.call<void>("unhideSheet", sheet);
+  gridlines = (sheet: number) => this.call<boolean>("gridlines", sheet);
+  setGridlines = (sheet: number, on: boolean) => this.call<void>("setGridlines", sheet, on);
   frozen = (sheet: number) => this.call<{ rows: number; cols: number }>("frozen", sheet);
 }
 
