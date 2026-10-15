@@ -1068,3 +1068,69 @@ test("a picture in WebP form inside a file is turned into PNG when the file is o
   await expect(page.locator("#status")).toContainText("Picture deleted");
   expect(problems).toEqual([]);
 });
+
+test("each sheet keeps its own paper, direction and header text, in the file too", async ({ page, browserName }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await cell(page, 0, 0);
+  await page.keyboard.type("one\n");
+  await page.getByRole("button", { name: "Add a sheet" }).click();
+  await cell(page, 0, 0);
+  await page.keyboard.type("two\n");
+  const dlg = page.locator("dialog.print-dialog");
+  const tab = (name: string) => page.locator("#tabs button", { hasText: name });
+  // Sheet1: landscape and a header; Sheet2: legal paper
+  await tab("Sheet1").click();
+  await page.keyboard.press("Control+p");
+  await dlg.locator("select").nth(2).selectOption("landscape");
+  await dlg.locator("summary").click();
+  await dlg.getByLabel("Header, left").fill("First");
+  await page.getByRole("button", { name: "Close" }).click();
+  await tab("Sheet2").click();
+  await page.keyboard.press("Control+p");
+  await expect(dlg.locator("select").nth(2)).toHaveValue("portrait");
+  await dlg.locator("select").nth(1).selectOption("legal");
+  // the whole workbook: two pages of different sizes
+  await dlg.locator("select").nth(0).selectOption("book");
+  await expect(dlg.locator("[role=status]")).toHaveText("2 pages.");
+  expect(await dlg.locator(".print-page").evaluateAll((l) => l.map((p) => (p as HTMLElement).dataset.mm))).toEqual(["297x210", "215.9x355.6"]);
+  await expect(dlg.locator(".print-page").first().locator(".pp-header")).toContainText("First");
+  await expect(dlg.locator(".print-page").nth(1).locator(".pp-header")).toHaveCount(0);
+  if (browserName === "chromium") {
+    // the real PDF has two pages of two sizes (a landscape A4 and a portrait legal)
+    await page.evaluate(() => void (window.print = () => {}));
+    await dlg.getByRole("button", { name: "Print…" }).click();
+    await page.emulateMedia({ media: "print" });
+    const pdf = (await page.pdf({ preferCSSPageSize: true })).toString("latin1");
+    expect((pdf.match(/\/Type\s*\/Page[^s]/g) ?? []).length).toBe(2);
+    const boxes = [...pdf.matchAll(/\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/g)].map((m) => [Math.round(Number(m[1])), Math.round(Number(m[2]))]);
+    expect(boxes).toEqual([[842, 595], [612, 1008]]);
+    await page.emulateMedia({ media: "screen" });
+    await page.keyboard.press("Control+p");
+    await dlg.locator("select").nth(0).selectOption("book");
+  }
+  await page.getByRole("button", { name: "Close" }).click();
+
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const bytes = readFileSync((await saved.path())!);
+  const z = await readZip(new Uint8Array(bytes));
+  expect(textOf(z.files.get("xl/worksheets/sheet1.xml")!)).toContain('orientation="landscape"');
+  expect(textOf(z.files.get("xl/worksheets/sheet1.xml")!)).toContain("<oddHeader>&amp;LFirst</oddHeader>");
+  expect(textOf(z.files.get("xl/worksheets/sheet2.xml")!)).toContain('paperSize="5"');
+  expect(textOf(z.files.get("xl/worksheets/sheet2.xml")!)).not.toContain("oddHeader");
+
+  await page.evaluate(() => localStorage.removeItem("gr-sheet-print"));
+  await page.reload();
+  await expect(page.locator("#status")).toContainText("Ready");
+  await page.locator("#file-input").setInputFiles({ name: "two.xlsx", mimeType: "application/octet-stream", buffer: bytes });
+  await expect(page.locator("#status")).toContainText("Opened two.xlsx");
+  await page.keyboard.press("Control+p");
+  await expect(dlg.locator("select").nth(2)).toHaveValue("landscape");
+  await page.getByRole("button", { name: "Close" }).click();
+  await tab("Sheet2").click();
+  await page.keyboard.press("Control+p");
+  await expect(dlg.locator("select").nth(1)).toHaveValue("legal");
+  await expect(dlg.locator("select").nth(2)).toHaveValue("portrait");
+  expect(problems).toEqual([]);
+});

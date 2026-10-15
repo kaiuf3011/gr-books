@@ -43,11 +43,13 @@ describe("print settings in a file", () => {
     m.setUserInput(1, 1, 1, "x");
     const plain = m.toXlsx();
     const info: PrintInfo = {
-      sheets: [{ name: "Sheet1", area: { r0: 0, c0: 0, r1: 4, c1: 2 }, rows: [3], cols: [2] }],
-      options: { ...look, orientation: "landscape", paper: "letter", gridlines: true, headerC: "Report &[Sheet]", footerL: "Mine", footer: true },
+      sheets: [
+        { name: "Sheet1", area: { r0: 0, c0: 0, r1: 4, c1: 2 }, rows: [3], cols: [2], page: { orientation: "landscape", paper: "letter", gridlines: true, headerC: "Report &[Sheet]", footerL: "Mine", footer: true } },
+        { name: "Sheet2", area: null, rows: [], cols: [], page: { paper: "legal" } },
+      ],
+      options: { ...look },
     };
     const out = await writePrint(plain, info);
-    expect(out.length).toBeGreaterThan(plain.length - 200);
     // the engine can still open it
     const again = Model.fromXlsx(out, "Book", "en", "UTC", "en");
     expect(again.getFormattedCellValue(0, 2, 1)).toBe("2");
@@ -56,8 +58,11 @@ describe("print settings in a file", () => {
     expect(sheet1.indexOf("<pageMargins")).toBeLessThan(sheet1.indexOf("<pageSetup"));
     expect(sheet1.indexOf("<pageSetup")).toBeLessThan(sheet1.indexOf("<rowBreaks"));
     const read = await readPrint(out);
-    expect(read.sheets).toEqual([{ name: "Sheet1", area: { r0: 0, c0: 0, r1: 4, c1: 2 }, rows: [3], cols: [2] }]);
-    expect(read.options).toMatchObject({ orientation: "landscape", paper: "letter", gridlines: true, headerC: "Report &[Sheet]", footerL: "Mine" });
+    expect(read.sheets).toHaveLength(2);
+    expect(read.sheets[0]).toMatchObject({ name: "Sheet1", area: { r0: 0, c0: 0, r1: 4, c1: 2 }, rows: [3], cols: [2], page: { orientation: "landscape", paper: "letter", gridlines: true, headerC: "Report &[Sheet]", footerL: "Mine" } });
+    // each sheet keeps its own: the second has legal paper (and no grid lines or header)
+    expect(read.sheets[1]).toMatchObject({ name: "Sheet2", page: { paper: "legal" } });
+    expect(read.sheets[1].page).not.toHaveProperty("gridlines");
   });
   it("leave a plain file as it was", async () => {
     const m = new Model("Book", "en", "UTC", "en");

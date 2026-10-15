@@ -24,7 +24,7 @@ import {
   totalOf,
 } from "./paging";
 import { type Range, colName, rangeName } from "./refs";
-import { changeSetup, setupOf } from "./printsetup";
+import { changeSetup, setPage, setupOf } from "./printsetup";
 import type { PrintInfo, ReadPrint } from "./printxlsx";
 
 const ROW_PX = 22;
@@ -91,33 +91,41 @@ function dataUrl(bytes: Uint8Array, type: string): Promise<string> {
   });
 }
 
+/** What each sheet sets for itself (see printsetup): these are not kept in the dialog's own saved settings. */
+const LOOK_KEYS = ["orientation", "paper", "gridlines", "headerL", "headerC", "headerR", "footer", "footerL", "footerC", "footerR"] as const;
+
 const loadOptions = (): PrintOptions => {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<PrintOptions> | null;
-    return { ...DEFAULT_PRINT, ...(raw ?? {}), scope: "sheet" };
+    const raw = { ...(JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<PrintOptions> | null) };
+    for (const k of LOOK_KEYS) delete raw[k];
+    return { ...DEFAULT_PRINT, ...raw, scope: "sheet" };
   } catch {
     return { ...DEFAULT_PRINT };
   }
 };
 
+/** The options for one sheet: the dialog's, with what the sheet sets for itself on top. */
+const effective = (o: PrintOptions, sheet: string): PrintOptions => ({ ...o, ...setupOf(sheet).page });
+
 /** The print settings of every sheet, for writing into an .xlsx file. */
 export function printInfoFor(names: string[]): PrintInfo {
-  const o = loadOptions();
   return {
-    sheets: names.map((name) => ({ name, ...setupOf(name) })).map((s) => ({ name: s.name, area: s.area, rows: s.rows, cols: s.cols })),
-    options: { orientation: o.orientation, paper: o.paper, gridlines: o.gridlines, headerL: o.headerL, headerC: o.headerC, headerR: o.headerR, footer: o.footer, footerL: o.footerL, footerC: o.footerC, footerR: o.footerR },
+    sheets: names.map((name) => ({ name, ...setupOf(name) })).map((s) => ({ name: s.name, area: s.area, rows: s.rows, cols: s.cols, page: s.page })),
+    // only what a sheet sets itself is written: the defaults, and what was last used in the dialog, stay out of the file
+    options: { orientation: DEFAULT_PRINT.orientation, paper: DEFAULT_PRINT.paper, gridlines: DEFAULT_PRINT.gridlines, headerL: "", headerC: "", headerR: "", footer: DEFAULT_PRINT.footer, footerL: DEFAULT_PRINT.footerL, footerC: DEFAULT_PRINT.footerC, footerR: DEFAULT_PRINT.footerR },
   };
 }
 
 /** Takes over what an opened file says about printing: print areas and page breaks, and the print dialog's settings. */
 export function adoptPrint(read: ReadPrint): void {
-  for (const s of read.sheets) changeSetup(s.name, () => ({ area: s.area, rows: s.rows, cols: s.cols }));
-  if (Object.keys(read.options).length) saveOptions({ ...loadOptions(), ...read.options });
+  for (const s of read.sheets) changeSetup(s.name, (x) => ({ area: s.area, rows: s.rows, cols: s.cols, page: s.page ?? x.page }));
 }
 
 const saveOptions = (o: PrintOptions) => {
   try {
-    localStorage.setItem(KEY, JSON.stringify(o));
+    const rest: Partial<PrintOptions> = { ...o };
+    for (const k of LOOK_KEYS) delete rest[k];
+    localStorage.setItem(KEY, JSON.stringify(rest));
   } catch {
     /* the settings are only a convenience */
   }
@@ -327,18 +335,24 @@ function pageHtml(job: Job, o: PrintOptions, g: Geometry, scale: number, spec: P
 }
 
 /** All the pages of the jobs, and how many there are. */
-export function buildPages(jobs: Job[], o: PrintOptions, docName: string): HTMLElement[] {
-  const g = geometry(o);
-  const specs: { job: Job; scale: number; spec: PageSpec }[] = [];
+export function buildPages(jobs: Job[], base: PrintOptions, docName: string): HTMLElement[] {
+  const specs: { job: Job; o: PrintOptions; g: Geometry; scale: number; spec: PageSpec }[] = [];
   for (const job of jobs) {
+    const o = effective(base, job.name);
+    const g = geometry(o);
     const head = o.headings;
     const totalW = totalOf(job.colW) + (head ? HEAD_W : 0);
     const totalH = totalOf(job.rowH) + (head ? HEAD_H : 0);
     const scale = chooseScale(o, g, totalW, totalH);
     const titleH = o.titleRow && job.rowH.length > 1 ? job.rowH[0] : 0;
-    for (const spec of paginate(job.colW, job.rowH, g.contentW / scale, g.contentH / scale, head ? HEAD_W : 0, head ? HEAD_H : 0, titleH, job.breakRows, job.breakCols)) specs.push({ job, scale, spec });
+    for (const spec of paginate(job.colW, job.rowH, g.contentW / scale, g.contentH / scale, head ? HEAD_W : 0, head ? HEAD_H : 0, titleH, job.breakRows, job.breakCols)) specs.push({ job, o, g, scale, spec });
   }
-  return specs.map((s, i) => pageHtml(s.job, o, g, s.scale, s.spec, i + 1, specs.length, docName));
+  return specs.map((s, i) => {
+    const el = pageHtml(s.job, s.o, s.g, s.scale, s.spec, i + 1, specs.length, docName);
+    el.dataset.mm = s.g.pageMm.join("x");
+    el.dataset.px = `${s.g.pageW}x${s.g.pageH}`;
+    return el;
+  });
 }
 
 // ----- the dialog -----
@@ -374,7 +388,14 @@ function check(label: string, value: boolean, on: (v: boolean) => void): HTMLEle
 }
 
 /** Six text boxes for the header and the footer: left, middle and right. */
-function headerFooterFields(o: PrintOptions, on: () => void): HTMLElement {
+function sideNote(sheet: string): HTMLElement {
+  const p = document.createElement("p");
+  p.className = "muted";
+  p.textContent = `Paper, direction, grid lines, header and footer are kept for the sheet “${sheet}” (and saved with it in an .xlsx file); the other settings are for all sheets.`;
+  return p;
+}
+
+function headerFooterFields(look: () => PrintOptions, set: (patch: Partial<PrintOptions>) => void): HTMLElement {
   const d = document.createElement("details");
   const s = document.createElement("summary");
   s.textContent = "Text of the header and footer";
@@ -387,11 +408,10 @@ function headerFooterFields(o: PrintOptions, on: () => void): HTMLElement {
   for (const [k, label] of keys) {
     const i = document.createElement("input");
     i.type = "text";
-    i.value = String(o[k]);
+    i.value = String(look()[k]);
     i.setAttribute("aria-label", label);
     i.addEventListener("input", () => {
-      (o as unknown as Record<string, string>)[k] = i.value;
-      on();
+      set({ [k]: i.value });
     });
     d.append(field(label, i));
   }
@@ -424,23 +444,31 @@ export function openPrint(ctx: PrintContext): void {
     o.percent = Math.max(10, Math.min(400, Number(percent.value) || 100));
     redraw();
   });
+  // paper, direction, grid lines, header and footer belong to the sheet that is open; the rest to the dialog
+  const me = ctx.sheets()[ctx.active()]?.name ?? "";
+  const look = () => effective(o, me);
+  const setLook = (patch: Partial<PrintOptions>) => {
+    setPage(me, patch);
+    void redraw();
+  };
   const percentRow = field("Percent", percent);
   const showPercent = () => (percentRow.hidden = o.scaleMode !== "percent");
 
   controls.append(
     field("Print", select([["sheet", "This sheet"], ["selection", `The selection (${rangeName(ctx.selection())})`], ["book", "The whole workbook"]], o.scope, (v) => ((o.scope = v), redraw()))),
-    field("Paper", select(PAPER_NAMES as [Paper, string][], o.paper, (v) => ((o.paper = v), redraw()))),
-    field("Direction", select([["portrait", "Portrait (upright)"], ["landscape", "Landscape (sideways)"]], o.orientation, (v) => ((o.orientation = v), redraw()))),
+    field("Paper", select(PAPER_NAMES as [Paper, string][], look().paper, (v) => setLook({ paper: v }))),
+    field("Direction", select([["portrait", "Portrait (upright)"], ["landscape", "Landscape (sideways)"]], look().orientation, (v) => setLook({ orientation: v }))),
     field("Margins", select<Margins>([["normal", "Normal"], ["narrow", "Narrow"], ["wide", "Wide"]], o.margins, (v) => ((o.margins = v), redraw()))),
     field("Size", select<ScaleMode>([["width", "Fit all columns on a page"], ["page", "Fit the sheet on one page"], ["percent", "A percentage"]], o.scaleMode, (v) => ((o.scaleMode = v), showPercent(), redraw()))),
     percentRow,
-    check("Print the grid lines", o.gridlines, (v) => ((o.gridlines = v), redraw())),
+    check("Print the grid lines", look().gridlines, (v) => setLook({ gridlines: v })),
     check("Print row numbers and column letters", o.headings, (v) => ((o.headings = v), redraw())),
     check("Repeat the first row on every page", o.titleRow, (v) => ((o.titleRow = v), redraw())),
     check("Use the print area of the sheet (View ▸ Set print area)", o.useArea, (v) => ((o.useArea = v), redraw())),
-    check("Footer", o.footer, (v) => ((o.footer = v), redraw())),
-    headerFooterFields(o, () => redraw()),
+    check("Footer", look().footer, (v) => setLook({ footer: v })),
+    headerFooterFields(look, setLook),
     check("Centre across the page", o.centre, (v) => ((o.centre = v), redraw())),
+    sideNote(me),
     info,
   );
   showPercent();
@@ -501,13 +529,13 @@ export function openPrint(ctx: PrintContext): void {
       }
       go.disabled = false;
       info.textContent = `${pages.length} page${pages.length === 1 ? "" : "s"}.`;
-      const g = geometry(o);
-      const k = Math.min(1, 300 / g.pageW);
       for (const p of pages.slice(0, 60)) {
+        const [pw, ph] = (p.dataset.px ?? "794x1123").split("x").map(Number);
+        const k = Math.min(1, 300 / pw);
         const wrap = document.createElement("div");
         wrap.className = "pv-wrap";
-        wrap.style.width = `${g.pageW * k}px`;
-        wrap.style.height = `${g.pageH * k}px`;
+        wrap.style.width = `${pw * k}px`;
+        wrap.style.height = `${ph * k}px`;
         p.style.transform = `scale(${k})`;
         wrap.append(p);
         preview.append(wrap);
@@ -530,7 +558,7 @@ export function openPrint(ctx: PrintContext): void {
       const jobs = await jobsFor();
       const fresh = buildPages(jobs, o, ctx.docName());
       dlg.close();
-      printPages(fresh, o);
+      printPages(fresh);
     })().catch((e) => ctx.say(e instanceof Error ? e.message : String(e), true));
   });
   document.body.append(dlg);
@@ -539,13 +567,15 @@ export function openPrint(ctx: PrintContext): void {
 }
 
 /** Hands the pages to the browser's print window. */
-function printPages(pages: HTMLElement[], o: PrintOptions): void {
-  const g = geometry(o);
+function printPages(pages: HTMLElement[]): void {
+  // sheets may differ in paper or direction: each size is a named page of its own
+  const sizes = [...new Set(pages.map((p) => p.dataset.mm ?? "210x297"))];
   const root = document.createElement("div");
   root.id = "print-root";
   root.append(...pages);
   const style = document.createElement("style");
-  style.textContent = `@page { size: ${g.pageMm[0]}mm ${g.pageMm[1]}mm; margin: 0 }`;
+  style.textContent = sizes.length === 1 ? `@page { size: ${sizes[0].split("x").join("mm ")}mm; margin: 0 }` : `@page { margin: 0 }\n${sizes.map((s, i) => `@page size${i} { size: ${s.split("x").join("mm ")}mm; margin: 0 }`).join("\n")}`;
+  if (sizes.length > 1) for (const p of pages) p.style.setProperty("page", `size${sizes.indexOf(p.dataset.mm ?? "")}`);
   document.head.append(style);
   document.body.append(root);
   document.body.classList.add("printing");

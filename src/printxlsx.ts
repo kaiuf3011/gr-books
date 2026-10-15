@@ -10,6 +10,8 @@ export interface SheetPrint {
   area: Range | null;
   rows: number[];
   cols: number[];
+  /** What the sheet itself sets of paper, direction, grid lines, header and footer. */
+  page?: Partial<PrintLook>;
 }
 
 /** A filter of a sheet (its buttons and conditions): the heading row down to the last row, and what each column allows. */
@@ -122,8 +124,9 @@ const joinHeader = (l: string, c: string, r: string) => `${l ? `&L${toExcelText(
 
 const strip = (xml: string, tag: string) => xml.replace(new RegExp(`<${tag}(\\s[^>]*)?(/>|>[\\s\\S]*?</${tag}>)`, "g"), "");
 
-function sheetPieces(sheet: SheetPrint | undefined, o: PrintInfo["options"]): { before: string; after: string } {
+function sheetPieces(sheet: SheetPrint | undefined, base: PrintInfo["options"]): { before: string; after: string } {
   const d = DEFAULT_PRINT;
+  const o = { ...base, ...(sheet?.page ?? {}) };
   let before = "";
   let after = "";
   if (o.gridlines) before += '<printOptions gridLines="1"/>';
@@ -251,7 +254,7 @@ function sheetFiles(workbook: string, rels: string): { name: string; path: strin
 export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uint8Array> {
   // most files have nothing to add: then the (possibly large) file is not even opened
   const general = sheetPieces(undefined, info.options);
-  if (!general.before && !general.after && !info.sheets.some((x) => x.area || x.rows.length || x.cols.length) && !info.tabColors?.some(Boolean) && !info.filters?.length) return xlsx;
+  if (!general.before && !general.after && !info.sheets.some((x) => x.area || x.rows.length || x.cols.length || (x.page && Object.keys(x.page).length)) && !info.tabColors?.some(Boolean) && !info.filters?.length) return xlsx;
   const z = await readZip(xlsx);
   const wbBytes = z.files.get("xl/workbook.xml");
   const relBytes = z.files.get("xl/_rels/workbook.xml.rels");
@@ -325,7 +328,6 @@ export async function readPrint(xlsx: Uint8Array): Promise<ReadPrint> {
       const a = parseArea(unesc(m[2]));
       if (a && Number.isInteger(id) && !areas.has(id)) areas.set(id, a);
     }
-    let first = true;
     sheets.forEach((s, index) => {
       const file = z.files.get(s.path);
       if (!file) return;
@@ -339,27 +341,27 @@ export async function readPrint(xlsx: Uint8Array): Promise<ReadPrint> {
         return m ? [...m[1].matchAll(/<brk\b[^>]*>/g)].map((b) => Number(attr(b[0], "id"))).filter((n) => Number.isInteger(n) && n > 0) : [];
       };
       const sp: SheetPrint = { name: s.name, area: areas.get(index) ?? null, rows: ids("rowBreaks"), cols: ids("colBreaks") };
-      if (sp.area || sp.rows.length || sp.cols.length) out.sheets.push(sp);
-      if (!first) return;
+      const page: Partial<PrintLook> = {};
       const setup = /<pageSetup\b[^>]*>/.exec(xml)?.[0];
       if (setup) {
         const orient = attr(setup, "orientation");
-        if (orient === "landscape" || orient === "portrait") out.options.orientation = orient;
+        if (orient === "landscape" || orient === "portrait") page.orientation = orient;
         const paper = CODE_PAPER.get(Number(attr(setup, "paperSize")));
-        if (paper) out.options.paper = paper;
+        if (paper) page.paper = paper;
       }
-      if (/<printOptions\b[^>]*gridLines="(1|true)"/.test(xml)) out.options.gridlines = true;
+      if (/<printOptions\b[^>]*gridLines="(1|true)"/.test(xml)) page.gridlines = true;
       const hf = /<headerFooter\b[^>]*>([\s\S]*?)<\/headerFooter>/.exec(xml)?.[1];
       if (hf) {
         const h = /<oddHeader>([\s\S]*?)<\/oddHeader>/.exec(hf)?.[1];
         const f = /<oddFooter>([\s\S]*?)<\/oddFooter>/.exec(hf)?.[1];
-        if (h !== undefined) [out.options.headerL, out.options.headerC, out.options.headerR] = splitHeader(unesc(h));
+        if (h !== undefined) [page.headerL, page.headerC, page.headerR] = splitHeader(unesc(h));
         if (f !== undefined) {
-          [out.options.footerL, out.options.footerC, out.options.footerR] = splitHeader(unesc(f));
-          out.options.footer = true;
-        }
+          [page.footerL, page.footerC, page.footerR] = splitHeader(unesc(f));
+          page.footer = true;
+        } else page.footer = false;
       }
-      if (setup || hf) first = false;
+      if (Object.keys(page).length) sp.page = page;
+      if (sp.area || sp.rows.length || sp.cols.length || sp.page) out.sheets.push(sp);
     });
   } catch {
     /* a file whose print settings cannot be read is opened without them */
