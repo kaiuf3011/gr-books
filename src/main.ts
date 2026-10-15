@@ -326,6 +326,26 @@ function showNotice(title: string, text: string): void {
   n.hidden = false;
 }
 
+/** A new version of the app is ready: say so, and reload only when the person agrees. */
+function showUpdate(apply: () => void): void {
+  const n = $("notice");
+  const h = document.createElement("h2");
+  h.textContent = "A new version of GR Sheet is ready";
+  const p = document.createElement("p");
+  p.textContent = "It is already on this computer. Reloading takes a moment; if the workbook has unsaved changes you are asked first, and unsaved work is offered back afterwards.";
+  const go = document.createElement("button");
+  go.textContent = "Reload now";
+  go.className = "primary";
+  go.addEventListener("click", apply);
+  const later = document.createElement("button");
+  later.textContent = "Later";
+  later.addEventListener("click", () => {
+    n.hidden = true;
+  });
+  n.replaceChildren(h, p, go, later);
+  n.hidden = false;
+}
+
 // ----- editing commands -----
 
 const sel = (): Range => grid.range;
@@ -2006,7 +2026,7 @@ $("grid").addEventListener(
       await openFile(await h.getFile(), h);
     }
   });
-  setupPwa($("badge"), $<HTMLButtonElement>("b-install"), say);
+  setupPwa($("badge"), $<HTMLButtonElement>("b-install"), say, showUpdate);
 }
 
 /** The page was started by opening a file from Finder: that file is shown, not the backup. */

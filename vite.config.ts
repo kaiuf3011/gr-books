@@ -48,7 +48,11 @@ function offline(): Plugin {
 const CACHE = "gr-sheet-${version}";
 const FILES = ${JSON.stringify(["/", ...list])};
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // a new version waits until the page says so (see "Update"), so that a running page never changes under the user
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
+});
+self.addEventListener("message", (e) => {
+  if (e.data === "skip-waiting") self.skipWaiting();
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(

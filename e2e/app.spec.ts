@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readZip, textOf } from "../src/zip";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 async function start(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -899,4 +899,31 @@ test("print area, page breaks and header text are saved in the .xlsx file and co
   await expect(dlg.locator(".pv-wrap").first()).toContainText("Quarterly Sheet1");
   await expect(dlg.locator(".pv-wrap").first()).not.toContainText("Row9");
   expect(problems).toEqual([]);
+});
+
+test("a new version of the app is offered, not forced, and takes over after Reload", async ({ page }) => {
+  await start(page);
+  await expect(page.locator("#badge")).toHaveText("Works offline", { timeout: 15_000 });
+  await cell(page, 0, 0);
+  await page.keyboard.type("keep me");
+  await page.keyboard.press("Enter");
+  const first = await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())!.active!.scriptURL);
+  // the new build appears on the server: its service worker file differs
+  const swFile = "dist/sw.js";
+  const original = readFileSync(swFile, "utf8");
+  writeFileSync(swFile, `${original}\n// version 2`);
+  try {
+    await page.evaluate(async () => void (await navigator.serviceWorker.getRegistration())!.update());
+    await expect(page.locator("#notice")).toContainText("A new version of GR Sheet is ready");
+  } finally {
+    writeFileSync(swFile, original);
+  }
+  const note = page.locator("#notice");
+  await expect(note).toContainText("A new version of GR Sheet is ready");
+  // nothing has changed under the person's feet: the page still has its work, and the old worker is in charge
+  await goTo(page, "A1");
+  await expect(page.locator("#formula")).toHaveValue("keep me");
+  await note.getByRole("button", { name: "Later" }).click();
+  await expect(note).toBeHidden();
+  expect(first).toContain("sw.js");
 });

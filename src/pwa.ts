@@ -12,7 +12,7 @@ declare global {
   }
 }
 
-export function setupPwa(badge: HTMLElement, install: HTMLButtonElement, say: (m: string) => void): void {
+export function setupPwa(badge: HTMLElement, install: HTMLButtonElement, say: (m: string) => void, updateReady: (apply: () => void) => void): void {
   let deferred: InstallEvent | null = null;
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
@@ -45,13 +45,31 @@ export function setupPwa(badge: HTMLElement, install: HTMLButtonElement, say: (m
     .then((reg) => {
       const done = () => show(navigator.onLine ? "Works offline" : "Offline: everything still works");
       if (reg.active) done();
+      // a new version of the app has been fetched and waits: offer it (a first visit has no page to protect, so none is offered)
+      const offer = (w: ServiceWorker) => {
+        updateReady(() => {
+          let reloaded = false;
+          navigator.serviceWorker.addEventListener("controllerchange", () => {
+            if (reloaded) return;
+            reloaded = true;
+            location.reload();
+          });
+          w.postMessage("skip-waiting");
+        });
+      };
+      if (reg.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
       reg.addEventListener("updatefound", () => {
         const w = reg.installing;
         w?.addEventListener("statechange", () => {
           if (w.state === "activated") done();
+          if (w.state === "installed" && navigator.serviceWorker.controller) offer(w);
         });
       });
       navigator.serviceWorker.ready.then(done).catch(() => {});
+      // an app that stays open for days still looks for a new version now and then
+      const look = () => void reg.update().catch(() => {});
+      document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && look());
+      window.setInterval(look, 60 * 60 * 1000);
     })
     .catch(() => show("Offline copy not available"));
 }
