@@ -40,6 +40,20 @@ A spreadsheet that runs entirely in your browser and installs like an app. No se
 
 
 
+## Assistant (✦ Assist, ⇧⌘P)
+
+One box that answers from your cells and finds any command by name. It is **not an AI language model**: nothing is downloaded (the app stays under 5 MB), nothing is sent anywhere, and it follows fixed rules, so it only understands the kinds of request below. It reads the table around the active cell (or your selection), with the headings in the first row, and finds a column by its heading or by “column C”.
+
+- “sum / total / average / min / max / count *Sales*”: shows the exact value and, on Enter, writes the formula under the column.
+- “sort by *Date* newest first”, “sort by *Name*”: sorts the table (Undo takes it back).
+- “chart”, “pie chart”, “line chart”…: charts the table.
+- “summarize” / “describe my data”: rows, columns, and for each column the kind of values, how many are different, the range and average, the most common value, blanks.
+- “check my data”: repeated rows, blank cells, errors, numbers stored as text, mixed numbers and text, stray spaces. It only reports; it changes nothing.
+- “explain this formula”: the functions in the active cell's formula with what they do, and the cells it reads.
+- Anything else you type searches every button of the toolbar tabs.
+
+Checked: unit tests of the rules, and a browser test (sum, sort, checks, command search, no outside requests). Not checked: how it copes with messy real-world tables; it reads at most the first 5,000 rows for summaries and checks.
+
 ## Everyday editing
 
 - **Move cells:** point at the border of the selection (the pointer becomes a cross of arrows) and drag. It works like cut and paste (not checked: whether formulas elsewhere that point at the moved cells follow them), is one Undo step, and replaces what is at the destination without asking. Within one sheet only.

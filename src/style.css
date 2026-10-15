@@ -791,3 +791,125 @@ dialog.palette {
   font-size: 12px;
   border-top: 1px solid var(--border);
 }
+
+/* ----- polish: flatter toolbar, clearer states, calmer spacing ----- */
+:root {
+  --radius: 6px;
+  --ring: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+button,
+select {
+  min-height: 28px;
+  transition: background 0.12s, border-color 0.12s, box-shadow 0.12s;
+}
+.toolbar button,
+.toolbar select,
+.toolbar .swatch {
+  min-height: 28px;
+  border-color: transparent;
+  background: transparent;
+}
+.toolbar button:hover:not(:disabled),
+.toolbar .swatch:hover,
+.toolbar select:hover {
+  background: var(--btn-hover);
+  border-color: var(--border);
+}
+.toolbar select {
+  background: var(--btn-bg);
+  border-color: var(--border);
+}
+.toolbar button[aria-pressed="true"] {
+  background: var(--header-active);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+.toolbar {
+  gap: 2px 3px;
+  padding: 5px 10px;
+}
+.sep {
+  height: 18px;
+  margin: 0 5px;
+}
+.ribbon-tabs [role="tab"] {
+  position: relative;
+  padding: 5px 16px 6px;
+}
+.ribbon-tabs [role="tab"]:hover:not([aria-selected="true"]) {
+  color: var(--text);
+}
+.ribbon-tabs [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+#b-assist {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+#b-assist:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 85%, #000);
+}
+.filebtns button {
+  background: transparent;
+  border-color: transparent;
+}
+.filebtns button:hover {
+  background: var(--btn-hover);
+  border-color: var(--border);
+}
+.docname {
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.formula,
+#namebox {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+  background: var(--cell-bg);
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.formula:focus,
+#namebox:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+:focus-visible {
+  box-shadow: 0 0 0 3px var(--ring);
+}
+dialog {
+  border-radius: 12px;
+}
+dialog::backdrop {
+  backdrop-filter: blur(2px);
+}
+.status {
+  font-size: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
+@media (max-width: 760px) {
+  .filebtns #b-csv,
+  #b-keys,
+  .docname {
+    display: none;
+  }
+  .zoom input[type="range"] {
+    display: none;
+  }
+}

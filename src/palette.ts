@@ -72,7 +72,7 @@ function toolbarCommands(): Item[] {
       const label = (b.title || b.textContent || "").replace(/\s*\(.*?\)\s*$/, "").replace(/[▾…]/g, "").trim();
       const short = (b.textContent ?? "").replace(/[▾…]/g, "").trim();
       if (!label) continue;
-      items.push({ label: short && short.length < 28 ? `${short} — ${label}` : label, hint: tab, run: () => b.click() });
+      items.push({ label: short && short.length < 28 && !label.toLowerCase().startsWith(short.toLowerCase().replace(/^\W+/, "")) ? `${short} — ${label}` : label, hint: tab, run: () => b.click() });
     }
   }
   return items;
