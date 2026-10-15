@@ -950,7 +950,8 @@ test("names, tab colours, hidden sheets and grid lines are kept in the .xlsx fil
   await page.keyboard.type("=SUM(Sales)\n");
   await goTo(page, "D1");
   await expect(page.locator("#formula")).toHaveValue("=SUM(Sales)");
-  await goTo(page, "Sales");
+  await page.locator("#namebox").fill("Sales");
+  await page.locator("#namebox").press("Enter");
   await expect(page.locator("#namebox")).toHaveValue("B2:B3");
 
   // a second sheet; the first gets a colour; grid lines off on it
@@ -975,7 +976,8 @@ test("names, tab colours, hidden sheets and grid lines are kept in the .xlsx fil
   await expect(page.locator("#tabs button", { hasText: "Sheet1" })).toHaveCSS("box-shadow", /rgb\(255, 0, 0\)/);
   await expect(page.locator("#tabs button", { hasText: "Sheet2" })).toHaveCount(0);
   await expect(page.locator("#v-grid")).toHaveAttribute("aria-pressed", "false");
-  await goTo(page, "Sales");
+  await page.locator("#namebox").fill("Sales");
+  await page.locator("#namebox").press("Enter");
   await expect(page.locator("#namebox")).toHaveValue("B2:B3");
   await goTo(page, "D1");
   await expect(page.locator("#formula")).toHaveValue("=SUM(Sales)");
