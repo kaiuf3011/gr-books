@@ -285,6 +285,10 @@ export class Model {
     setLocale(locale: string): void;
     setName(name: string): void;
     /**
+     * Crops and turns a picture, as one undoable step: `look` has cropLeft, cropTop, cropRight, cropBottom and rotation.
+     */
+    setPictureLook(sheet: number, index: number, look: PictureLook): void;
+    /**
      * Moves or resizes a picture, as one undoable step.
      */
     setPicturePlace(sheet: number, index: number, place: Picture): void;
@@ -518,6 +522,7 @@ export interface InitOutput {
     readonly model_setLanguage: (a: number, b: number, c: number, d: number) => void;
     readonly model_setLocale: (a: number, b: number, c: number, d: number) => void;
     readonly model_setName: (a: number, b: number, c: number) => void;
+    readonly model_setPictureLook: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly model_setPicturePlace: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly model_setPivots: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly model_setRowFilter: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;

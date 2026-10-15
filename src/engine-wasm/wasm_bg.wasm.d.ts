@@ -137,6 +137,7 @@ export const model_setHyperlink: (a: number, b: number, c: number, d: number, e:
 export const model_setLanguage: (a: number, b: number, c: number, d: number) => void;
 export const model_setLocale: (a: number, b: number, c: number, d: number) => void;
 export const model_setName: (a: number, b: number, c: number) => void;
+export const model_setPictureLook: (a: number, b: number, c: number, d: number, e: number) => void;
 export const model_setPicturePlace: (a: number, b: number, c: number, d: number, e: number) => void;
 export const model_setPivots: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const model_setRowFilter: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;

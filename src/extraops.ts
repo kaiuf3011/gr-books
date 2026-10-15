@@ -1,6 +1,7 @@
 // Notes, links and pictures on the worker side.
 import type { Model } from "./engine-wasm/wasm.js";
 import type { Anchor, Link, Note, PictureInfo } from "./extras";
+import type { PictureLook } from "./picdraw";
 
 export function makeExtraOps(m: () => Model) {
   return {
@@ -12,6 +13,7 @@ export function makeExtraOps(m: () => Model) {
     pictureData: (sheet: number, index: number): Uint8Array => m().getPictureData(sheet, index),
     addPicture: (sheet: number, place: Anchor & { name: string; description: string; format: string }, data: Uint8Array): number => m().addPicture(sheet, place as never, data),
     setPicturePlace: (sheet: number, index: number, place: Anchor & { name: string; description: string; format: string }) => m().setPicturePlace(sheet, index, place as never),
+    setPictureLook: (sheet: number, index: number, look: PictureLook) => m().setPictureLook(sheet, index, look as never),
     removePicture: (sheet: number, index: number) => m().removePicture(sheet, index),
   };
 }

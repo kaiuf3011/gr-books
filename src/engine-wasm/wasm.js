@@ -2449,6 +2449,25 @@ export class Model {
         wasm.model_setName(this.__wbg_ptr, ptr0, len0);
     }
     /**
+     * Crops and turns a picture, as one undoable step: `look` has cropLeft, cropTop, cropRight, cropBottom and rotation.
+     * @param {number} sheet
+     * @param {number} index
+     * @param {PictureLook} look
+     */
+    setPictureLook(sheet, index, look) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.model_setPictureLook(retptr, this.__wbg_ptr, sheet, index, addHeapObject(look));
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeObject(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Moves or resizes a picture, as one undoable step.
      * @param {number} sheet
      * @param {number} index

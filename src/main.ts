@@ -1310,6 +1310,48 @@ function showPictures(sheet: number, infos: PictureInfo[]): void {
   });
 }
 
+/** The selected picture, if a picture is selected. */
+function selectedPicture(): { index: number; info: PictureInfo } | null {
+  const f = grid.selectedFloat;
+  const info = f && f.kind === "picture" ? latestPictures.infos[f.index] : undefined;
+  return f && info ? { index: f.index, info } : null;
+}
+
+const lookOf = (i: PictureInfo) => ({ cropLeft: i.cropLeft ?? 0, cropTop: i.cropTop ?? 0, cropRight: i.cropRight ?? 0, cropBottom: i.cropBottom ?? 0, rotation: i.rotation ?? 0 });
+
+async function rotatePicture(): Promise<void> {
+  const p = selectedPicture();
+  if (!p) return say("Select a picture first (click on it).", true);
+  const look = lookOf(p.info);
+  await run(() => engine.setPictureLook(active, p.index, { ...look, rotation: (look.rotation + 5_400_000) % 21_600_000 }), "Picture turned. Undo takes it back.");
+}
+
+async function cropPicture(): Promise<void> {
+  const p = selectedPicture();
+  if (!p) return say("Select a picture first (click on it).", true);
+  const look = lookOf(p.info);
+  const pct = (n: number) => String(Math.round(n / 100) / 10);
+  const v = await form(
+    "Crop the picture",
+    ["How much to cut off each side, in percent of the picture (0 to 95). Leave all at 0 to show the whole picture."],
+    [
+      { key: "l", label: "Left", type: "text", value: pct(look.cropLeft) },
+      { key: "t", label: "Top", type: "text", value: pct(look.cropTop) },
+      { key: "r", label: "Right", type: "text", value: pct(look.cropRight) },
+      { key: "b", label: "Bottom", type: "text", value: pct(look.cropBottom) },
+    ],
+    "Crop",
+  );
+  if (!v) return;
+  const n = (s: string | boolean) => Math.round(Number(String(s).replace(",", ".").replace("%", "")) * 1000);
+  const [l, t, r, b] = [v.l, v.t, v.r, v.b].map(n);
+  if ([l, t, r, b].some((x) => Number.isNaN(x) || x < 0 || x > 95_000) || l + r >= 95_000 || t + b >= 95_000) {
+    say("Each side must be a number from 0 to 95, and two opposite sides together must leave some of the picture.", true);
+    return;
+  }
+  await run(() => engine.setPictureLook(active, p.index, { ...look, cropLeft: l, cropTop: t, cropRight: r, cropBottom: b }), "Picture cropped. Undo takes it back.");
+}
+
 async function moveFloat(ref: FloatRef, anchor: Anchor): Promise<void> {
   if (ref.kind === "chart") {
     const list = await engine.charts(active);
@@ -1766,7 +1808,11 @@ function setup(): void {
       void engine.setWidth(active, c0, c1, width).then(() => setDirty(true));
     },
     contextMenu,
-    floatSelected() {},
+    floatSelected(ref) {
+      const pic = ref !== null && ref.kind === "picture";
+      $<HTMLButtonElement>("s-picrot").disabled = !pic;
+      $<HTMLButtonElement>("s-piccrop").disabled = !pic;
+    },
     floatMoved(ref, anchor) {
       void moveFloat(ref, anchor);
     },
@@ -1777,6 +1823,8 @@ function setup(): void {
             { label: "Delete chart", hint: "⌫", run: () => void deleteChart(ref.index) },
           ]
         : [
+            { label: "Rotate ↻", run: () => void rotatePicture() },
+            { label: "Crop…", run: () => void cropPicture() },
             { label: "Description for screen readers…", run: () => void pictureText(ref.index) },
             { label: "Delete picture", hint: "⌫", run: () => void deletePicture(ref.index) },
           ], ref.kind === "chart" ? "Chart" : "Picture");
@@ -1922,6 +1970,8 @@ function setup(): void {
     $("v-grid").setAttribute("aria-pressed", String(on));
     setDirty(true);
   });
+  click("s-picrot", rotatePicture);
+  click("s-piccrop", cropPicture);
   click("s-names", () => showNames({ engine, sheets: () => sheets, active: () => active, selection: () => sel(), changed, say: (m, e) => say(m, e) }));
   $("v-freeze").addEventListener("click", (e) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();

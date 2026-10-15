@@ -5,6 +5,7 @@ import type { Anchor, Link, Note, PictureInfo } from "./extras";
 import type { Layout } from "./layoutops";
 import type { PivotLayout } from "./pivot";
 import type { CfRuleInput, CfView, Validation, ValidationResult } from "./rules";
+import type { PictureLook } from "./picdraw";
 import type { PrintInfo, ReadPrint } from "./printxlsx";
 import type { NameInfo } from "./sheetops";
 import type { Range } from "./refs";
@@ -162,6 +163,7 @@ export class Engine {
   pictureData = (sheet: number, index: number) => this.call<Uint8Array>("pictureData", sheet, index);
   addPicture = (sheet: number, place: Anchor & { name: string; description: string; format: string }, data: Uint8Array) => this.call<number>("addPicture", sheet, place, data);
   setPicturePlace = (sheet: number, index: number, place: Anchor & { name: string; description: string; format: string }) => this.call<void>("setPicturePlace", sheet, index, place);
+  setPictureLook = (sheet: number, index: number, look: PictureLook) => this.call<void>("setPictureLook", sheet, index, look);
   removePicture = (sheet: number, index: number) => this.call<void>("removePicture", sheet, index);
   layout = (sheet: number, columns: number) => this.call<Layout>("layout", sheet, columns);
   setRowsHeight = (sheet: number, r0: number, r1: number, height: number) => this.call<void>("setRowsHeight", sheet, r0, r1, height);

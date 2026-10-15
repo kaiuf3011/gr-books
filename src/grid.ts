@@ -509,6 +509,7 @@ export class Grid {
   }
 
   select(cell: Cell, extend = false): void {
+    if (this.floatSel) this.selectFloat(null);
     const c = { row: clamp(cell.row, 0, MAX_ROWS - 1), col: clamp(cell.col, 0, MAX_COLS - 1) };
     if (extend) this.cursor = c;
     else {
@@ -541,6 +542,7 @@ export class Grid {
   }
 
   selectRange(a: Cell, b: Cell): void {
+    if (this.floatSel) this.selectFloat(null);
     this.anchor = a;
     this.cursor = b;
     this.events.select(this.anchor, this.range);

@@ -1177,3 +1177,49 @@ test("a picture's crop and rotation from Excel are kept when the file is saved a
   expect(await dlg.locator(".pp-float").getAttribute("src")).toMatch(/^data:image\/png/);
   expect(problems).toEqual([]);
 });
+
+test("Rotate and Crop work on a selected picture, are saved in the file, and Undo takes them back", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await goTo(page, "E6");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await page.locator("#pic-input").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator("#status")).toContainText("Picture added");
+  await page.locator("[data-tab=insert]").click();
+  // the buttons wait for a selected picture
+  await goTo(page, "A1");
+  await expect(page.locator("#s-picrot")).toBeDisabled();
+  await page.locator(".grid-scroller").click({ position: { x: 54 + 90 * 4 + 3, y: 26 + 22 * 5 + 3 } });
+  await expect(page.locator("#s-picrot")).toBeEnabled();
+  await page.locator("#s-picrot").click();
+  await expect(page.locator("#status")).toContainText("Picture turned");
+  await page.locator("#s-picrot").click();
+  await page.locator("#s-piccrop").click();
+  await page.getByLabel("Left").fill("10");
+  await page.getByLabel("Right").fill("25");
+  await page.getByRole("button", { name: "Crop", exact: true }).click();
+  await expect(page.locator("#status")).toContainText("Picture cropped");
+  // wrong input is refused with a message, nothing changes
+  await page.locator("#s-piccrop").click();
+  await page.getByLabel("Left").fill("70");
+  await page.getByLabel("Right").fill("40");
+  await page.getByRole("button", { name: "Crop", exact: true }).click();
+  await expect(page.locator("#status")).toContainText("must be a number from 0 to 95");
+
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const xml = textOf((await readZip(new Uint8Array(readFileSync((await saved.path())!)))).files.get("xl/drawings/drawing1.xml")!);
+  expect(xml).toContain('<a:srcRect l="10000" t="0" r="25000" b="0"/>');
+  expect(xml).toContain('<a:xfrm rot="10800000">');
+
+  // Undo: the crop goes first, then the two turns, one step each
+  await page.locator(".grid-scroller").focus();
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  const [again] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const plain = textOf((await readZip(new Uint8Array(readFileSync((await again.path())!)))).files.get("xl/drawings/drawing1.xml")!);
+  expect(plain).not.toContain("srcRect");
+  expect(plain).not.toContain("rot=");
+  expect(problems).toEqual([]);
+});

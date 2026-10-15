@@ -2561,10 +2561,10 @@ index 0000000..f3af35c
 +}
 diff --git a/base/src/test/user_model/test_objects.rs b/base/src/test/user_model/test_objects.rs
 new file mode 100644
-index 0000000..8715fec
+index 0000000..55a5143
 --- /dev/null
 +++ b/base/src/test/user_model/test_objects.rs
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,152 @@
 +#![allow(clippy::unwrap_used)]
 +use crate::test::util::new_empty_model;
 +use crate::types::{Hyperlink, Picture};
@@ -2699,6 +2699,23 @@ index 0000000..8715fec
 +    assert_eq!(back.comments(0).unwrap()[0].text, "kept");
 +    assert_eq!(back.hyperlinks(0).unwrap()[0].target, "https://a.example");
 +    assert_eq!(back.pictures(0).unwrap()[0].data.len(), 8);
++}
++
++#[test]
++fn a_picture_is_cropped_and_turned_and_it_can_be_undone() {
++    let mut m = UserModel::from_model(new_empty_model());
++    m.add_picture(0, picture()).unwrap();
++    m.set_picture_look(0, 0, [10_000, 0, 20_000, 5_000], -5_400_000).unwrap();
++    let p = &m.pictures(0).unwrap()[0];
++    assert_eq!((p.crop_left, p.crop_top, p.crop_right, p.crop_bottom), (10_000, 0, 20_000, 5_000));
++    assert_eq!(p.rotation, 16_200_000);
++    assert!(m.set_picture_look(0, 0, [60_000, 0, 40_000, 0], 0).is_err());
++    assert!(m.set_picture_look(0, 0, [-1, 0, 0, 0], 0).is_err());
++    assert!(m.set_picture_look(0, 3, [0, 0, 0, 0], 0).is_err());
++    m.undo().unwrap();
++    assert_eq!(m.pictures(0).unwrap()[0].rotation, 0);
++    m.redo().unwrap();
++    assert_eq!(m.pictures(0).unwrap()[0].crop_left, 10_000);
 +}
 diff --git a/base/src/test/user_model/test_paste_special.rs b/base/src/test/user_model/test_paste_special.rs
 new file mode 100644
@@ -4587,10 +4604,10 @@ index 3d36d44..1050029 100644
  
 diff --git a/base/src/user_model/objects.rs b/base/src/user_model/objects.rs
 new file mode 100644
-index 0000000..795764d
+index 0000000..b176c4e
 --- /dev/null
 +++ b/base/src/user_model/objects.rs
-@@ -0,0 +1,347 @@
+@@ -0,0 +1,362 @@
 +//! Notes, links and pictures for a user: adding, changing and removing them (undoable), and keeping them with their cells
 +//! when rows and columns are inserted or deleted.
 +
@@ -4829,6 +4846,21 @@ index 0000000..795764d
 +        p.description = place.description.clone();
 +        let copy = p.clone();
 +        check_picture(&copy)?;
++        self.replace_pictures(sheet, list)
++    }
++
++    /// Sets how much of each side of a picture is cut off (thousandths of a percent) and how far it is turned (sixty-thousandths of a degree). One undoable step.
++    pub fn set_picture_look(&mut self, sheet: u32, index: usize, crop: [i32; 4], rotation: i32) -> Result<(), String> {
++        if crop.iter().any(|c| !(0..=100_000).contains(c)) || crop[0] + crop[2] >= 100_000 || crop[1] + crop[3] >= 100_000 {
++            return Err("The cut-off parts must leave some of the picture".to_string());
++        }
++        let mut list = self.model.workbook.worksheet(sheet)?.pictures.clone();
++        let p = list.get_mut(index).ok_or_else(|| "That picture does not exist".to_string())?;
++        p.crop_left = crop[0];
++        p.crop_top = crop[1];
++        p.crop_right = crop[2];
++        p.crop_bottom = crop[3];
++        p.rotation = rotation.rem_euclid(21_600_000);
 +        self.replace_pictures(sheet, list)
 +    }
 +
@@ -5821,7 +5853,7 @@ index 947dca8..0a7565c 100644
  wasm-bindgen = "0.2.100"
  serde-wasm-bindgen = "0.4"
 diff --git a/bindings/wasm/src/lib.rs b/bindings/wasm/src/lib.rs
-index 5ebb716..572ac4c 100644
+index 5ebb716..1caac27 100644
 --- a/bindings/wasm/src/lib.rs
 +++ b/bindings/wasm/src/lib.rs
 @@ -113,6 +113,118 @@ fn leak_str(s: &str) -> &'static str {
@@ -6108,7 +6140,7 @@ index 5ebb716..572ac4c 100644
      pub fn from_bytes(bytes: &[u8], language_id: &str) -> Result<Model, JsError> {
          let language_id = leak_str(language_id);
          let model = BaseModel::from_bytes(bytes, language_id).map_err(to_js_error)?;
-@@ -898,6 +1168,490 @@ impl Model {
+@@ -898,6 +1168,518 @@ impl Model {
              .map_err(|e| to_js_error(e.to_string()))
      }
  
@@ -6545,6 +6577,34 @@ index 5ebb716..572ac4c 100644
 +        self.model.set_picture_place(sheet, index as usize, &picture).map_err(to_js_error)
 +    }
 +
++    /// Crops and turns a picture, as one undoable step: `look` has cropLeft, cropTop, cropRight, cropBottom and rotation.
++    #[wasm_bindgen(js_name = "setPictureLook")]
++    pub fn set_picture_look(
++        &mut self,
++        sheet: u32,
++        index: u32,
++        #[wasm_bindgen(unchecked_param_type = "PictureLook")] look: JsValue,
++    ) -> Result<(), JsError> {
++        #[derive(serde::Deserialize)]
++        #[serde(rename_all = "camelCase")]
++        struct Look {
++            #[serde(default)]
++            crop_left: i32,
++            #[serde(default)]
++            crop_top: i32,
++            #[serde(default)]
++            crop_right: i32,
++            #[serde(default)]
++            crop_bottom: i32,
++            #[serde(default)]
++            rotation: i32,
++        }
++        let l: Look = serde_wasm_bindgen::from_value(look).map_err(|e| to_js_error(e.to_string()))?;
++        self.model
++            .set_picture_look(sheet, index as usize, [l.crop_left, l.crop_top, l.crop_right, l.crop_bottom], l.rotation)
++            .map_err(to_js_error)
++    }
++
 +    /// Takes a picture away, as one undoable step.
 +    #[wasm_bindgen(js_name = "removePicture")]
 +    pub fn remove_picture(&mut self, sheet: u32, index: u32) -> Result<(), JsError> {
@@ -6599,7 +6659,7 @@ index 5ebb716..572ac4c 100644
      #[wasm_bindgen(js_name = "pasteCsvText")]
      pub fn paste_csv_string(
          &mut self,
-@@ -1252,3 +2006,45 @@ impl Model {
+@@ -1252,3 +2034,45 @@ impl Model {
          self.model.move_sheet(sheet, new_index).map_err(to_js_error)
      }
  }
