@@ -109,6 +109,8 @@ export interface GridEvents {
   columnResized(c0: number, c1: number, width: number): void;
   rowResized(r0: number, r1: number, height: number): void;
   /** The fill handle was dragged: fill the cells of `source` on to row `to` (down or up) or column `to` (right or left). */
+  /** Selected cells were dragged by their border to a new place (its top left corner). */
+  cellsMoved?(source: Range, row: number, col: number): void;
   fillDragged(source: Range, direction: "rows" | "cols", to: number): void;
   /** The bottom edge of a row number was double-clicked: make the row as tall as its text needs. */
   rowFit(row: number): void;
@@ -175,6 +177,7 @@ export class Grid {
   private hoverNote = -1;
   private rules: { r: Range; v: Validation }[] = [];
   private validating = false;
+  private moveDrag: { source: Range; grab: Cell; preview: Range; moved: boolean } | null = null;
   private fillDrag: { source: Range; preview: Range; direction: "rows" | "cols"; to: number } | null = null;
   private filter: { row: number; c0: number; c1: number; active: Set<number> } | null = null;
   private drag: { ref: FloatRef; mode: "move" | "size"; x: number; y: number; anchor: Anchor; moved: boolean } | null = null;
@@ -801,6 +804,24 @@ export class Grid {
     return px > HEADER_W && py > HEADER_H && Math.abs(px - hx) <= 5 && Math.abs(py - hy) <= 5;
   }
 
+  /** Whether a point is on the border of the selection, where it can be grabbed and moved. */
+  private onBorder(e: { clientX: number; clientY: number }): boolean {
+    if (this.locked || this.editing) return false;
+    const r = this.range;
+    if (r.r1 >= MAX_ROWS - 1 || r.c1 >= MAX_COLS - 1) return false;
+    const v = this.view();
+    const x0 = this.colX(r.c0, v.x);
+    const y0 = this.rowY(r.r0, v.y);
+    const x1 = this.colEnd(r.c1, v.x);
+    const y1 = this.rowEnd(r.r1, v.y);
+    const { px, py } = this.pt(e);
+    if (px <= HEADER_W || py <= HEADER_H) return false;
+    const t = 3;
+    const outer = px >= x0 - t && px <= x1 + t && py >= y0 - t && py <= y1 + t;
+    const inner = px > x0 + t && px < x1 - t && py > y0 + t && py < y1 - t;
+    return outer && !inner && !this.onFillHandle(e);
+  }
+
   private onDown(e: PointerEvent): void {
     if (e.button !== 0 || this.locked) return;
     const h = this.hit(e);
@@ -811,6 +832,11 @@ export class Grid {
     if (this.onFillHandle(e)) {
       const source = this.range;
       this.fillDrag = { source, preview: source, direction: "rows", to: source.r1 };
+      this.scroller.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (!h.header && this.floatAt(e) === null && this.onBorder(e)) {
+      this.moveDrag = { source: this.range, grab: h.cell, preview: this.range, moved: false };
       this.scroller.setPointerCapture(e.pointerId);
       return;
     }
@@ -879,6 +905,18 @@ export class Grid {
   }
 
   private onMove(e: PointerEvent): void {
+    if (this.moveDrag) {
+      const m = this.moveDrag;
+      const h = this.hit(e);
+      if (!h || h.header) return;
+      const s = m.source;
+      const dr = clamp(h.cell.row - m.grab.row, -s.r0, MAX_ROWS - 1 - s.r1);
+      const dc = clamp(h.cell.col - m.grab.col, -s.c0, MAX_COLS - 1 - s.c1);
+      m.preview = { r0: s.r0 + dr, r1: s.r1 + dr, c0: s.c0 + dc, c1: s.c1 + dc };
+      m.moved = dr !== 0 || dc !== 0;
+      this.redraw();
+      return;
+    }
     if (this.fillDrag) {
       const f = this.fillDrag;
       const h = this.hit(e);
@@ -937,7 +975,7 @@ export class Grid {
     const h = this.hit(e);
     const overHandle = this.onFillHandle(e);
     const overLink = !!h && !h.header && followKey(e) && this.linkAt(h.cell.row, h.cell.col) !== undefined;
-    this.scroller.style.cursor = overHandle ? "crosshair" : h?.edge != null ? "col-resize" : h?.redge != null ? "row-resize" : overLink ? "pointer" : "";
+    this.scroller.style.cursor = overHandle ? "crosshair" : !h?.header && this.onBorder(e) ? "move" : h?.edge != null ? "col-resize" : h?.redge != null ? "row-resize" : overLink ? "pointer" : "";
     const nk = h && !h.header && this.floatAt(e) === null && this.notes.has(h.cell.row * MAX_COLS + h.cell.col) ? h.cell.row * MAX_COLS + h.cell.col : -1;
     if (nk !== this.hoverNote) {
       this.hoverNote = nk;
@@ -948,6 +986,13 @@ export class Grid {
   }
 
   private onUp(): void {
+    if (this.moveDrag) {
+      const m = this.moveDrag;
+      this.moveDrag = null;
+      if (m.moved) this.events.cellsMoved?.(m.source, m.preview.r0, m.preview.c0);
+      this.redraw();
+      return;
+    }
     if (this.fillDrag) {
       const f = this.fillDrag;
       this.fillDrag = null;
@@ -1540,8 +1585,9 @@ export class Grid {
       ctx.lineWidth = 1;
       ctx.strokeRect(x1 - 3.5, y1 - 3.5, 6, 6);
     }
-    if (this.fillDrag) {
-      const q = this.fillDrag.preview;
+    const dragged = this.fillDrag?.preview ?? (this.moveDrag?.moved ? this.moveDrag.preview : null);
+    if (dragged) {
+      const q = dragged;
       ctx.strokeStyle = p.accent;
       ctx.lineWidth = 1.5;
       ctx.setLineDash([5, 4]);

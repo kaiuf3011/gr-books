@@ -231,6 +231,19 @@ const ops: Record<string, (...a: never[]) => unknown> = {
     x.pasteGrid({ sheet, row: row + 1, column: col + 1, width: 1, height: 1 }, rows);
     return { r0: row, c0: col, r1: row + rows.length - 1, c1: col + Math.max(...rows.map((r) => r.length)) - 1 };
   },
+  /** Moves cells to another place on the sheet like cut and paste, without touching the copied cells. */
+  move: (sheet: number, r: Range, row: number, col: number) => {
+    const x = m();
+    const saved = clip;
+    x.setSelectedSheet(sheet);
+    x.setSelectedCell(r.r0 + 1, r.c0 + 1);
+    x.setSelectedRange(r.r0 + 1, r.c0 + 1, r.r1 + 1, r.c1 + 1);
+    const c = x.copyToClipboard() as unknown as { data: never };
+    x.setSelectedCell(row + 1, col + 1);
+    x.pasteFromClipboard(sheet, [r.r0 + 1, r.c0 + 1, r.r1 + 1, r.c1 + 1], c.data, true);
+    clip = saved;
+    return { r0: row, c0: col, r1: row + r.r1 - r.r0, c1: col + r.c1 - r.c0 };
+  },
   /** Pastes what was copied in the app with only some of it: its values, formulas, formats, or turned on its side. */
   pasteSpecial: (sheet: number, r: Range, kind: string, transpose: boolean) => {
     if (!clip) throw new Error("Copy some cells in this workbook first: Paste special works on cells copied here.");

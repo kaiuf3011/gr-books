@@ -711,3 +711,42 @@ test("zoom: keys, slider, and clicks land on the right cell", async ({ page }) =
   await expect(page.locator("#zoom-val")).toHaveText("90%");
   expect(problems).toEqual([]);
 });
+
+test("dragging the border of the selection moves the cells; the format painter copies a look", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await goTo(page, "B1");
+  await page.keyboard.type("one\n");
+  await page.keyboard.type("=B1&\"!\"\n");
+  await goTo(page, "B1:B2");
+  const box = (await page.locator(".grid-scroller").boundingBox())!;
+  const at = (x: number, y: number) => [box.x + x, box.y + y] as const;
+  await page.mouse.move(...at(144, 26 + 22 + 11));
+  await expect(page.locator(".grid-scroller")).toHaveCSS("cursor", "move");
+  await page.mouse.down();
+  await page.mouse.move(...at(144 + 90, 26 + 22 + 11 + 22), { steps: 4 });
+  await page.mouse.move(...at(144 + 180, 26 + 22 + 11 + 44), { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator("#namebox")).toHaveValue("D3:D4");
+  await goTo(page, "D3");
+  await expect(page.locator("#formula")).toHaveValue("one");
+  await goTo(page, "B1");
+  await expect(page.locator("#formula")).toHaveValue("");
+  // undo puts both cells back in one step
+  await page.keyboard.press("Control+z");
+  await goTo(page, "B1");
+  await expect(page.locator("#formula")).toHaveValue("one");
+  await goTo(page, "D3");
+  await expect(page.locator("#formula")).toHaveValue("");
+
+  // format painter: bold + red fill copied from B1 onto C1
+  await goTo(page, "B1");
+  await page.keyboard.press("Control+b");
+  await page.locator("#e-painter").click();
+  await expect(page.locator("#e-painter")).toHaveAttribute("aria-pressed", "true");
+  await page.mouse.click(...at(54 + 90 * 2 + 40, 26 + 10));
+  await expect(page.locator("#e-painter")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#f-bold")).toHaveAttribute("aria-pressed", "true");
+  expect(problems).toEqual([]);
+});

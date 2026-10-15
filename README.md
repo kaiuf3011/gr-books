@@ -42,6 +42,8 @@ A spreadsheet that runs entirely in your browser and installs like an app. No se
 
 ## Everyday editing
 
+- **Move cells:** point at the border of the selection (the pointer becomes a cross of arrows) and drag. It works like cut and paste (formulas that point at the moved cells follow them), is one Undo step, and replaces what is at the destination without asking. Within one sheet only.
+- **Format painter** (Home): copies the look of the selection onto the next cells you select. Esc cancels. It uses the same copy as Paste special, so it replaces what you copied before.
 - **Zoom** (25%–400%): ⌘+ ⌘− ⌘0, the slider in the status bar, or pinch / Ctrl+wheel. It scales the sheet only; the zoom is not saved in files. Not checked on a real Mac trackpad.
 
 - **Wrap text** (Home ▸ Wrap) breaks long text onto several lines inside the cell, and the rows grow to hold it (also when you type into a wrapped cell). Top, Middle and Bottom set where text sits in a tall cell. Double-click the line under a row number to fit that row to its text.

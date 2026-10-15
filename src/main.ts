@@ -490,6 +490,45 @@ async function pasteSpecial(kind: string, transpose = false, what = "Pasted"): P
   }, `${what}. Undo takes it back.`);
 }
 
+// ----- format painter -----
+
+let painting = false;
+
+function stopPainter(): void {
+  painting = false;
+  $("e-painter").setAttribute("aria-pressed", "false");
+  grid.setMarker(null);
+}
+
+async function startPainter(): Promise<void> {
+  if (painting) return stopPainter();
+  if (grid.isEditing || busy) return;
+  try {
+    await engine.copy(active, sel());
+  } catch (e) {
+    say(message(e), true);
+    return;
+  }
+  painting = true;
+  $("e-painter").setAttribute("aria-pressed", "true");
+  grid.setMarker(sel());
+  say("Format painter: drag over the cells that should get this look. Esc cancels.");
+  $("grid").addEventListener(
+    "pointerup",
+    () => {
+      setTimeout(() => {
+        if (!painting) return;
+        const at = sel();
+        stopPainter();
+        void run(async () => {
+          await engine.pasteSpecial(active, at, "formats", false);
+        }, "Applied the format. Undo takes it back.");
+      }, 0);
+    },
+    { once: true },
+  );
+}
+
 function pasteSpecialMenu(x: number, y: number): void {
   showMenu(x, y, [
     { label: "Values only", run: () => void pasteSpecial("values", false, "Pasted the values") },
@@ -939,6 +978,7 @@ async function gridKey(e: KeyboardEvent, m: boolean, key: string): Promise<void>
       return act(clearCells);
     case "Escape":
       return act(() => {
+        if (painting) stopPainter();
         grid.selectFloat(null);
         grid.setMarker(null);
         clipCut = null;
@@ -1642,6 +1682,12 @@ function setup(): void {
     noteHover(text, x, y) {
       showNoteTip(text, x, y);
     },
+    cellsMoved(source, row, col) {
+      void run(async () => {
+        const r = await engine.move(active, source, row, col);
+        grid.selectRange({ row: r.r0, col: r.c0 }, { row: r.r1, col: r.c1 });
+      }, "Moved the cells. Undo takes it back.");
+    },
     zoomed(z) {
       showZoom(z);
     },
@@ -1696,6 +1742,7 @@ function setup(): void {
   click("e-cut", () => copy(true));
   click("e-copy", () => copy(false));
   click("e-paste", paste);
+  click("e-painter", startPainter);
   $("e-pastespecial").addEventListener("click", (e) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     pasteSpecialMenu(r.left, r.bottom);

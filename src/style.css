@@ -711,3 +711,7 @@ dialog.print-dialog[open] {
   min-width: 44px;
   text-align: right;
 }
+
+#grid.painting .grid-scroller {
+  cursor: copy;
+}

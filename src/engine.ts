@@ -173,6 +173,7 @@ export class Engine {
   setValidation = (sheet: number, range: string, rule: Validation | null) => this.call<void>("setValidation", sheet, range, rule);
   validate = (sheet: number, row: number, col: number, input: string) => this.call<ValidationResult>("validate", sheet, row, col, input);
   validationList = (sheet: number, row: number, col: number) => this.call<string[]>("validationList", sheet, row, col);
+  move = (sheet: number, r: Range, row: number, col: number) => this.call<Range>("move", sheet, r, row, col);
   pasteSpecial = (sheet: number, r: Range, kind: string, transpose: boolean) => this.call<Range>("pasteSpecial", sheet, r, kind, transpose);
   supportedFunctions = (names: string[]) => this.call<string[]>("supportedFunctions", names);
   fillTo = (sheet: number, r: Range, direction: "rows" | "cols", to: number) => this.call<void>("fillTo", sheet, r, direction, to);
