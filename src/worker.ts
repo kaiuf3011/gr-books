@@ -4,6 +4,7 @@ import init, { Model } from "./engine-wasm/wasm.js";
 import wasmUrl from "./engine-wasm/wasm_bg.wasm?url";
 import { decode, guessSeparator, parse, stringify } from "./csv";
 import type { Block, Deco, Kind, Look, Opened, SheetInfo } from "./engine";
+import { fixMedia } from "./mediafix";
 import { makeObjectOps } from "./objects";
 import { makeSheetOps } from "./sheetops";
 import { makeExtraOps } from "./extraops";
@@ -92,6 +93,8 @@ const ops: Record<string, (...a: never[]) => unknown> = {
   newBook: () => fresh(new Model("Book1", "en", "UTC", "en")),
   open: async (name: string, bytes: Uint8Array) => {
     if (isZip(bytes)) {
+      const fixed = await fixMedia(bytes);
+      bytes = fixed.bytes;
       let opened = fresh(Model.fromXlsx(bytes, name.replace(/\.[^.]+$/, ""), "en", "UTC", "en"));
       const print = await readPrint(bytes);
       if (print.tabColors?.some(Boolean)) {
@@ -100,6 +103,7 @@ const ops: Record<string, (...a: never[]) => unknown> = {
         model = withoutHistory(m());
         opened = { ...opened, sheets: sheetsOf() };
       }
+      if (fixed.converted) opened = { ...opened, note: `${opened.note} ${fixed.converted} picture${fixed.converted === 1 ? " was" : "s were"} in WebP or BMP form and ${fixed.converted === 1 ? "was" : "were"} turned into PNG.`.trim() };
       return { ...opened, print };
     }
     return openCsv(name, bytes);

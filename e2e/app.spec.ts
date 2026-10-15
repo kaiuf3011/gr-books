@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { readZip, textOf } from "../src/zip";
+import { readZip, textOf, writeZip } from "../src/zip";
 import { readFileSync, writeFileSync } from "node:fs";
 
 async function start(page: Page): Promise<void> {
@@ -1027,5 +1027,44 @@ test("a filter is saved in the .xlsx file with its buttons and conditions, and i
   await expect(page.locator("#status")).toContainText("3 of 6 rows shown");
   await button(2);
   await expect(page.locator(".filter-pop")).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test("a picture in WebP form inside a file is turned into PNG when the file is opened, not lost", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "only Chromium can make a WebP picture here");
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await goTo(page, "E6");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  await page.locator("#pic-input").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator("#status")).toContainText("Picture added");
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const plain = readFileSync((await saved.path())!);
+  // the same file with its picture stored as WebP, as some programs write it
+  const webp = await page.evaluate(async () => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 4;
+    c.getContext("2d")!.fillRect(0, 0, 4, 4);
+    const b: Blob = await new Promise((ok) => c.toBlob((x) => ok(x!), "image/webp"));
+    return [...new Uint8Array(await b.arrayBuffer())];
+  });
+  const z = await readZip(new Uint8Array(plain));
+  const i = z.names.indexOf("xl/media/image1.png");
+  expect(i).toBeGreaterThanOrEqual(0);
+  z.names[i] = "xl/media/image1.webp";
+  z.files.delete("xl/media/image1.png");
+  z.files.set("xl/media/image1.webp", new Uint8Array(webp));
+  for (const n of z.names.filter((x) => x.endsWith(".rels"))) z.files.set(n, new TextEncoder().encode(textOf(z.files.get(n)!).split("image1.png").join("image1.webp")));
+  z.files.set("[Content_Types].xml", new TextEncoder().encode(textOf(z.files.get("[Content_Types].xml")!).replace(/(<Types\b[^>]*>)/, '$1<Default Extension="webp" ContentType="image/webp"/>')));
+  const odd = Buffer.from(await writeZip(z));
+
+  await page.reload();
+  await expect(page.locator("#status")).toContainText("Ready");
+  await page.locator("#file-input").setInputFiles({ name: "webp.xlsx", mimeType: "application/octet-stream", buffer: odd });
+  await expect(page.locator("#status")).toContainText("turned into PNG");
+  await page.locator(".grid-scroller").click({ position: { x: 54 + 90 * 4 + 3, y: 26 + 22 * 5 + 3 } });
+  await page.keyboard.press("Delete");
+  await expect(page.locator("#status")).toContainText("Picture deleted");
   expect(problems).toEqual([]);
 });

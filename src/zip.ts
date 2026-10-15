@@ -29,7 +29,8 @@ export interface ZipEntries {
   files: Map<string, Uint8Array>;
 }
 
-export async function readZip(bytes: Uint8Array): Promise<ZipEntries> {
+/** `want` picks the files whose contents are read (the others are only listed in `names`). */
+export async function readZip(bytes: Uint8Array, want: (name: string) => boolean = () => true): Promise<ZipEntries> {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65535); i--) {
@@ -57,7 +58,7 @@ export async function readZip(bytes: Uint8Array): Promise<ZipEntries> {
     const raw = bytes.subarray(start, start + csize);
     if (name.endsWith("/")) continue;
     names.push(name);
-    files.set(name, method === 0 ? raw.slice() : await through(raw, new DecompressionStream("deflate-raw")));
+    if (want(name)) files.set(name, method === 0 ? raw.slice() : await through(raw, new DecompressionStream("deflate-raw")));
   }
   return { names, files };
 }
