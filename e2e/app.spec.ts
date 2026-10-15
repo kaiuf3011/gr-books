@@ -803,3 +803,50 @@ test("print area, manual page breaks, header text and hidden gridlines", async (
   await expect(page.locator("#v-grid")).toHaveAttribute("aria-pressed", "true");
   expect(problems).toEqual([]);
 });
+
+test("the assistant answers from the cells without any network: sum, sort, checks and command search", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  const requests: string[] = [];
+  page.on("request", (r) => {
+    if (!r.url().startsWith("http://localhost") && !r.url().startsWith("data:") && !r.url().startsWith("blob:")) requests.push(r.url());
+  });
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    const t = "Name\tSales\nAnn\t30\nBob\t10\nCy\t20\nBob\t10\nDee\t";
+    const dt = new DataTransfer();
+    dt.setData("text/plain", t);
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator("#namebox")).toHaveValue("A1:B6");
+  await goTo(page, "A1");
+  await page.keyboard.press("Control+Shift+p");
+  const dlg = page.locator("dialog.palette");
+  await expect(dlg).toBeVisible();
+  const input = dlg.locator(".pal-input");
+  await input.fill("total sales");
+  await expect(dlg.locator(".pal-out")).toContainText("Sum of Sales: 70");
+  await page.keyboard.press("Enter");
+  await goTo(page, "B7");
+  await expect(page.locator("#formula")).toHaveValue("=SUM(B2:B6)");
+  await page.keyboard.press("Delete");
+
+  await goTo(page, "A1");
+  await page.keyboard.press("Control+Shift+p");
+  await input.fill("check my data");
+  await expect(dlg.locator(".pal-out")).toContainText("Sales: 1 blank cell");
+  await input.fill("sort by sales descending");
+  await page.keyboard.press("Enter");
+  await goTo(page, "A2");
+  await expect(page.locator("#formula")).toHaveValue("Ann");
+
+  // any button can be found by name
+  await goTo(page, "A1");
+  await page.keyboard.press("Control+Shift+p");
+  await input.fill("gridlines");
+  await dlg.locator(".pal-item").first().click();
+  await expect(page.locator("#v-grid")).toHaveAttribute("aria-pressed", "false");
+  expect(requests).toEqual([]);
+  expect(problems).toEqual([]);
+});

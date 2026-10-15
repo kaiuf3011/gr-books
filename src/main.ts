@@ -14,6 +14,7 @@ import { createRulesUi } from "./rulesui";
 import { AGGREGATES, type Aggregate } from "./pivot";
 import { setupPwa } from "./pwa";
 import { type Cell, type Range, MAX_COLS, MAX_ROWS, cellName, clamp, parseCell, parseRange, rangeName } from "./refs";
+import { openPalette } from "./palette";
 import { addPageBreak, changeSetup, clearPageBreaks, onSetupChange, removePageBreak, resetSetups, setupOf } from "./printsetup";
 import { FORMAT_KEYS, isMac, mod, shortcutList } from "./shortcuts";
 import { clearBackup, loadBackup, saveBackup } from "./storage";
@@ -557,6 +558,19 @@ async function clearCells(): Promise<void> {
   await run(() => engine.clear(active, sel()));
 }
 
+function showAssist(): void {
+  if (grid.isEditing) grid.commit();
+  openPalette({
+    engine,
+    active: () => active,
+    anchor: () => grid.anchor,
+    selection: () => sel(),
+    run: (f, m) => run(f, m),
+    select: (r) => grid.selectRange({ row: r.r0, col: r.c0 }, { row: r.r1, col: r.c1 }),
+    say: (m, error) => say(m, error),
+  });
+}
+
 function showPrint(): void {
   if (grid.isEditing) grid.commit();
   openPrint({ engine, sheets: () => sheets, active: () => active, selection: () => sel(), docName: () => doc.name, say: (m, error) => say(m, error) });
@@ -794,6 +808,7 @@ function onKey(e: KeyboardEvent): void {
     if (key === "s") return handled(() => void save(e.shiftKey));
     if (key === "o") return handled(() => void pickAndOpen());
     if (key === "p" && !e.shiftKey) return handled(showPrint);
+    if (key === "p" && e.shiftKey) return handled(showAssist);
     if (e.metaKey && !e.ctrlKey && (e.key === "=" || e.key === "+")) return handled(() => zoomBy(1));
     if (e.metaKey && !e.ctrlKey && (e.key === "-" || e.key === "_")) return handled(() => zoomBy(-1));
     if (e.metaKey && !e.ctrlKey && e.key === "0") return handled(() => grid.setZoom(1));
@@ -1759,6 +1774,7 @@ function setup(): void {
   });
 
   const click = (id: string, f: () => unknown) => $(id).addEventListener("click", () => void f());
+  click("b-assist", async () => showAssist());
   click("b-new", newBook);
   click("b-open", pickAndOpen);
   click("b-save", () => save(false));
