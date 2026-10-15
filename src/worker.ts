@@ -110,7 +110,16 @@ const ops: Record<string, (...a: never[]) => unknown> = {
     m().fixTableHeadings();
     const bytes = m().toXlsx();
     const tabColors = (m().getWorksheetsProperties() as { color?: string }[]).map((s) => s.color || undefined);
-    return writePrint(bytes, { ...(print ?? { sheets: [], options: { ...DEFAULT_PRINT } }), tabColors });
+    // Excel allows no sheet-level filter on a table (a table has its own): those are left out
+    const onTable = (sheet: number, r: Range) =>
+      (m().getTables(sheet) as unknown as { reference: string }[]).some((t) => {
+        const a = /([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(t.reference);
+        if (!a) return false;
+        const col = (c: string) => [...c].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+        return r.r0 <= Number(a[4]) - 1 && r.r1 >= Number(a[2]) - 1 && r.c0 <= col(a[3]) && r.c1 >= col(a[1]);
+      });
+    const filters = print?.filters?.filter((f) => !onTable(f.sheet, f.range));
+    return writePrint(bytes, { ...(print ?? { sheets: [], options: { ...DEFAULT_PRINT } }), tabColors, filters });
   },
   csv: (sheet: number) => {
     const [rows, cols] = m().getUsedExtent(sheet);

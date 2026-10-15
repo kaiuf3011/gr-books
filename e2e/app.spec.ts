@@ -985,3 +985,47 @@ test("names, tab colours, hidden sheets and grid lines are kept in the .xlsx fil
   await expect(page.locator("#tabs button", { hasText: "Sheet2" })).toHaveCount(1);
   expect(problems).toEqual([]);
 });
+
+test("a filter is saved in the .xlsx file with its buttons and conditions, and is there when the file is opened", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await page.locator(".grid-scroller").focus();
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "Region\tProduct\tSales\nNorth\tA\t10\nSouth\tB\t25\nNorth\tB\t40\nEast\tA\t\nWest\tA\t5\nSouth\tA\t60");
+    document.querySelector(".grid-scroller")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await page.locator('[data-tab="data"]').click();
+  await page.locator("#d-filter").click();
+  const button = (col: number) => page.locator(".grid-scroller").click({ position: { x: 54 + 90 * (col + 1) - 9, y: 26 + 11 } });
+  await button(0);
+  const pop = page.locator(".filter-pop");
+  await pop.getByLabel("East").uncheck();
+  await pop.getByLabel("West").uncheck();
+  await pop.getByRole("button", { name: "OK" }).click();
+  await button(2);
+  await page.getByRole("button", { name: /condition/i }).click();
+  await page.locator("dialog.form select").selectOption("gt");
+  await page.locator("dialog.form input[type=text]").first().fill("20");
+  await page.locator("dialog.form").getByRole("button", { name: "OK" }).click();
+  await expect(page.locator("#status")).toContainText("3 of 6 rows shown");
+
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const bytes = readFileSync((await saved.path())!);
+  const sheet = textOf((await readZip(new Uint8Array(bytes))).files.get("xl/worksheets/sheet1.xml")!);
+  expect(sheet).toContain('<autoFilter ref="A1:C7">');
+  expect(sheet).toContain('operator="greaterThan" val="20"');
+
+  await page.reload();
+  await expect(page.locator("#status")).toContainText("Ready");
+  await page.locator("#file-input").setInputFiles({ name: "kept.xlsx", mimeType: "application/octet-stream", buffer: bytes });
+  await expect(page.locator("#status")).toContainText("Opened kept.xlsx");
+  // the buttons are there again, and re-applying the conditions gives the same three rows
+  await page.locator('[data-tab="data"]').click();
+  await page.locator("#d-reapply").click();
+  await expect(page.locator("#status")).toContainText("3 of 6 rows shown");
+  await button(2);
+  await expect(page.locator(".filter-pop")).toBeVisible();
+  expect(problems).toEqual([]);
+});

@@ -92,3 +92,40 @@ describe("tab colours", () => {
     expect(again.getDefinedNameList()).toEqual([{ name: "Total", formula: "Sheet1!$A$1:$A$3" }]);
   });
 });
+
+import { autoFilterXml, parseAutoFilter } from "../src/printxlsx";
+import { BLANK, type Criteria } from "../src/filter";
+
+describe("filters in a file", () => {
+  const range = { r0: 0, c0: 1, r1: 9, c1: 4 };
+  const columns: [number, Criteria][] = [
+    [1, { values: ["a", "b & c", BLANK] }],
+    [2, { cond: { op: "gt", a: "5" } }],
+    [3, { cond: { op: "between", a: "1", b: "9" } }],
+    [4, { cond: { op: "contains", a: "x" } }],
+  ];
+  it("are written as Excel's autoFilter and read back the same", () => {
+    const xml = autoFilterXml({ sheet: 0, range, columns });
+    expect(xml).toContain('<autoFilter ref="B1:E10">');
+    expect(xml).toContain('<filterColumn colId="0"><filters blank="1"><filter val="a"/><filter val="b &amp; c"/></filters>');
+    expect(xml).toContain('<customFilter operator="greaterThan" val="5"/>');
+    expect(xml).toContain('<customFilter val="*x*"/>');
+    expect(parseAutoFilter(`<sheetData/>${xml}`, 0)).toEqual({ sheet: 0, range, columns });
+  });
+  it("cover every condition", () => {
+    const all = (["eq", "ne", "gt", "ge", "lt", "le", "contains", "notContains", "begins", "ends"] as const).map((op, i): [number, Criteria] => [i, { cond: { op, a: "7" } }]);
+    all.push([10, { cond: { op: "blank", a: "" } }], [11, { cond: { op: "nonblank", a: "" } }]);
+    const f = { sheet: 0, range: { r0: 0, c0: 0, r1: 3, c1: 11 }, columns: all };
+    expect(parseAutoFilter(autoFilterXml(f), 0)).toEqual(f);
+  });
+  it("go into a real file, which the engine still opens", async () => {
+    const m = new Model("Book", "en", "UTC", "en");
+    m.setUserInput(0, 1, 1, "Name");
+    m.setUserInput(0, 2, 1, "x");
+    const out = await writePrint(m.toXlsx(), { sheets: [], options: look, filters: [{ sheet: 0, range: { r0: 0, c0: 0, r1: 1, c1: 0 }, columns: [[0, { values: ["x"] }]] }] });
+    const sheet = textOf((await readZip(out)).files.get("xl/worksheets/sheet1.xml")!);
+    expect(sheet.indexOf("</sheetData>")).toBeLessThan(sheet.indexOf("<autoFilter"));
+    expect(Model.fromXlsx(out, "Book", "en", "UTC", "en").getFormattedCellValue(0, 2, 1)).toBe("x");
+    expect((await readPrint(out)).filters).toEqual([{ sheet: 0, range: { r0: 0, c0: 0, r1: 1, c1: 0 }, columns: [[0, { values: ["x"] }]] }]);
+  });
+});

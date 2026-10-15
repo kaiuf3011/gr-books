@@ -2,6 +2,7 @@
 import { BLANK, COND_LABELS, type Cond, type CondOp, type Criteria, describeCond } from "./filter";
 import { form } from "./dialog";
 import type { Engine } from "./engine";
+import type { SheetFilter } from "./printxlsx";
 import { type Range, colName } from "./refs";
 
 export interface FilterState {
@@ -268,5 +269,12 @@ export function createFilterUi(ctx: FilterContext) {
     search.focus();
   }
 
-  return { toggle, clear, reapply, open, refresh, active: () => current() !== undefined, reset: () => states.clear() };
+  /** The filters of all sheets, for writing into a file. */
+  const snapshot = (): SheetFilter[] => [...states.entries()].map(([sheet, st]) => ({ sheet, range: st.range, columns: [...st.columns.entries()] }));
+  /** Takes over the filters that an opened file had (its rows are already hidden or shown as it saved them). */
+  const load = (list: SheetFilter[]) => {
+    for (const f of list) states.set(f.sheet, { range: f.range, columns: new Map(f.columns) });
+    refresh();
+  };
+  return { toggle, clear, reapply, open, refresh, active: () => current() !== undefined, reset: () => states.clear(), snapshot, load };
 }

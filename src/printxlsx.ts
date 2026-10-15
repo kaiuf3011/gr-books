@@ -1,5 +1,6 @@
 // Print settings in an .xlsx file: print area, manual page breaks, paper, direction, grid lines, header and footer.
 // The engine does not write these, so they are added to the finished file, and read back from a file that is opened.
+import { BLANK, type Cond, type Criteria } from "./filter";
 import { type Paper, type PrintOptions, DEFAULT_PRINT } from "./paging";
 import type { Range } from "./refs";
 import { bytesOf, readZip, textOf, writeZip } from "./zip";
@@ -11,6 +12,13 @@ export interface SheetPrint {
   cols: number[];
 }
 
+/** A filter of a sheet (its buttons and conditions): the heading row down to the last row, and what each column allows. */
+export interface SheetFilter {
+  sheet: number;
+  range: Range;
+  columns: [number, Criteria][];
+}
+
 export type PrintLook = Pick<PrintOptions, "orientation" | "paper" | "gridlines" | "headerL" | "headerC" | "headerR" | "footer" | "footerL" | "footerC" | "footerR">;
 
 export interface PrintInfo {
@@ -18,6 +26,7 @@ export interface PrintInfo {
   options: PrintLook;
   /** The colour of each sheet's tab ("#RRGGBB"), by position; the engine does not write it. */
   tabColors?: (string | undefined)[];
+  filters?: SheetFilter[];
 }
 
 /** What a file said about printing, for the sheets that said something. `options` holds only what the file set. */
@@ -25,6 +34,7 @@ export interface ReadPrint {
   sheets: SheetPrint[];
   options: Partial<PrintLook>;
   tabColors?: (string | undefined)[];
+  filters?: SheetFilter[];
 }
 
 const PAPER_CODE: Record<Paper, number> = { letter: 1, legal: 5, a3: 8, a4: 9 };
@@ -127,6 +137,98 @@ function sheetPieces(sheet: SheetPrint | undefined, o: PrintInfo["options"]): { 
   return { before, after };
 }
 
+const OPERATOR: Record<string, string> = { ne: "notEqual", gt: "greaterThan", ge: "greaterThanOrEqual", lt: "lessThan", le: "lessThanOrEqual" };
+const OPERATOR_BACK: Record<string, "ne" | "gt" | "ge" | "lt" | "le"> = { notEqual: "ne", greaterThan: "gt", greaterThanOrEqual: "ge", lessThan: "lt", lessThanOrEqual: "le" };
+
+const custom = (op: string | null, val: string) => `<customFilter${op ? ` operator="${op}"` : ""} val="${esc(val)}"/>`;
+
+function condXml(c: Cond): string {
+  switch (c.op) {
+    case "blank":
+      return '<filters blank="1"/>';
+    case "nonblank":
+      return `<customFilters>${custom("notEqual", " ")}</customFilters>`;
+    case "contains":
+      return `<customFilters>${custom(null, `*${c.a}*`)}</customFilters>`;
+    case "notContains":
+      return `<customFilters>${custom("notEqual", `*${c.a}*`)}</customFilters>`;
+    case "begins":
+      return `<customFilters>${custom(null, `${c.a}*`)}</customFilters>`;
+    case "ends":
+      return `<customFilters>${custom(null, `*${c.a}`)}</customFilters>`;
+    case "between":
+      return `<customFilters and="1">${custom("greaterThanOrEqual", c.a)}${custom("lessThanOrEqual", c.b ?? "")}</customFilters>`;
+    case "eq":
+      return `<customFilters>${custom(null, c.a)}</customFilters>`;
+    default:
+      return `<customFilters>${custom(OPERATOR[c.op], c.a)}</customFilters>`;
+  }
+}
+
+/** The autoFilter element of a sheet. A column with both values and a condition keeps only the condition (Excel has room for one). */
+export function autoFilterXml(f: SheetFilter): string {
+  const cols = f.columns
+    .filter(([c]) => c >= f.range.c0 && c <= f.range.c1)
+    .map(([c, k]) => {
+      let inner = "";
+      if (k.cond) inner = condXml(k.cond);
+      else if (k.values) {
+        const blank = k.values.includes(BLANK);
+        inner = `<filters${blank ? ' blank="1"' : ""}>${k.values.filter((v) => v !== BLANK).map((v) => `<filter val="${esc(v)}"/>`).join("")}</filters>`;
+      }
+      return inner ? `<filterColumn colId="${c - f.range.c0}">${inner}</filterColumn>` : "";
+    })
+    .join("");
+  return `<autoFilter ref="${colLetters(f.range.c0)}${f.range.r0 + 1}:${colLetters(f.range.c1)}${f.range.r1 + 1}">${cols}</autoFilter>`;
+}
+
+/** What an autoFilter element says: the range, and what each column allows (as much as can be understood). */
+export function parseAutoFilter(xml: string, sheet: number): SheetFilter | null {
+  const m = /<autoFilter\b([^>]*?)(?:\/>|>([\s\S]*?)<\/autoFilter>)/.exec(xml);
+  if (!m) return null;
+  const ref = attr(m[1], "ref");
+  const a = ref ? /^\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)$/.exec(ref) : null;
+  if (!a) return null;
+  const range: Range = { r0: Number(a[2]) - 1, c0: colNumber(a[1]), r1: Number(a[4]) - 1, c1: colNumber(a[3]) };
+  const columns: [number, Criteria][] = [];
+  for (const fc of (m[2] ?? "").matchAll(/<filterColumn\b([^>]*?)(?:\/>|>([\s\S]*?)<\/filterColumn>)/g)) {
+    const id = Number(attr(fc[1], "colId"));
+    if (!Number.isInteger(id)) continue;
+    const body = fc[2] ?? "";
+    const crit = parseColumn(body);
+    if (crit) columns.push([range.c0 + id, crit]);
+  }
+  return { sheet, range, columns };
+}
+
+function parseColumn(body: string): Criteria | null {
+  const fl = /<filters\b([^>]*?)(?:\/>|>([\s\S]*?)<\/filters>)/.exec(body);
+  if (fl) {
+    const vals = [...(fl[2] ?? "").matchAll(/<filter\b[^>]*>/g)].map((x) => attr(x[0], "val") ?? "");
+    const blank = attr(fl[1], "blank") === "1" || attr(fl[1], "blank") === "true";
+    if (!vals.length && blank) return { cond: { op: "blank", a: "" } };
+    if (vals.length || blank) return { values: blank ? [...vals, BLANK] : vals };
+    return null;
+  }
+  const cf = /<customFilters\b([^>]*?)>([\s\S]*?)<\/customFilters>/.exec(body);
+  if (!cf) return null;
+  const list = [...cf[2].matchAll(/<customFilter\b[^>]*>/g)].map((x) => ({ op: attr(x[0], "operator") ?? "equal", val: attr(x[0], "val") ?? "" }));
+  const one = (f: { op: string; val: string }): Cond | null => {
+    const wild = /^(\*)?(.*?)(\*)?$/.exec(f.val)!;
+    const [, pre, core, post] = wild;
+    if (f.op === "equal") return pre && post ? { op: "contains", a: core } : post ? { op: "begins", a: core } : pre ? { op: "ends", a: core } : { op: "eq", a: f.val };
+    if (f.op === "notEqual") return f.val === " " ? { op: "nonblank", a: "" } : pre && post ? { op: "notContains", a: core } : { op: "ne", a: f.val };
+    const op = OPERATOR_BACK[f.op];
+    return op ? { op, a: f.val } : null;
+  };
+  if (list.length === 2 && (attr(cf[1], "and") === "1" || attr(cf[1], "and") === "true") && list[0].op === "greaterThanOrEqual" && list[1].op === "lessThanOrEqual") return { cond: { op: "between", a: list[0].val, b: list[1].val } };
+  if (list.length === 1) {
+    const c = one(list[0]);
+    return c ? { cond: c } : null;
+  }
+  return null;
+}
+
 /** The worksheet parts of the book, in order: its name and the path of its file. */
 function sheetFiles(workbook: string, rels: string): { name: string; path: string }[] {
   const targets = new Map<string, string>();
@@ -149,7 +251,7 @@ function sheetFiles(workbook: string, rels: string): { name: string; path: strin
 export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uint8Array> {
   // most files have nothing to add: then the (possibly large) file is not even opened
   const general = sheetPieces(undefined, info.options);
-  if (!general.before && !general.after && !info.sheets.some((x) => x.area || x.rows.length || x.cols.length) && !info.tabColors?.some(Boolean)) return xlsx;
+  if (!general.before && !general.after && !info.sheets.some((x) => x.area || x.rows.length || x.cols.length) && !info.tabColors?.some(Boolean) && !info.filters?.length) return xlsx;
   const z = await readZip(xlsx);
   const wbBytes = z.files.get("xl/workbook.xml");
   const relBytes = z.files.get("xl/_rels/workbook.xml.rels");
@@ -169,6 +271,13 @@ export async function writePrint(xlsx: Uint8Array, info: PrintInfo): Promise<Uin
       xml = xml.replace(/<sheetPr\b[^>]*\/>/, (m) => `${m.slice(0, -2)}>${tab}</sheetPr>`);
       if (!/<sheetPr\b/.test(xml)) xml = xml.replace(/(<worksheet\b[^>]*>)/, `$1<sheetPr>${tab}</sheetPr>`);
       else if (!xml.includes(tab)) xml = xml.replace(/(<sheetPr\b[^>]*>)(?!<tabColor)/, `$1${tab}`);
+      z.files.set(s.path, bytesOf(xml));
+      changed = true;
+    }
+    const flt = info.filters?.find((f) => f.sheet === index);
+    if (flt) {
+      let xml = strip(textOf(z.files.get(s.path) ?? file), "autoFilter");
+      xml = xml.replace("</sheetData>", `</sheetData>${autoFilterXml(flt)}`);
       z.files.set(s.path, bytesOf(xml));
       changed = true;
     }
@@ -222,6 +331,8 @@ export async function readPrint(xlsx: Uint8Array): Promise<ReadPrint> {
       if (!file) return;
       const xml = textOf(file);
       const tc = /<tabColor\b[^>]*\srgb="([0-9A-Fa-f]{8})"/.exec(xml);
+      const af = parseAutoFilter(xml, index);
+      if (af) (out.filters ??= []).push(af);
       tabs[index] = tc ? `#${tc[1].slice(2).toUpperCase()}` : undefined;
       const ids = (tag: string) => {
         const m = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`).exec(xml);

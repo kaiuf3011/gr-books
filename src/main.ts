@@ -199,6 +199,7 @@ async function show(opened: { sheets: SheetInfo[]; note: string; print?: ReadPri
   setDirty(d.dirty);
   if (!d.dirty) refreshTitle();
   if (opened.print) adoptPrint(opened.print);
+  if (opened.print?.filters) filters.load(opened.print.filters);
   if (opened.note) say(`Opened ${d.name}. ${opened.note}`);
   else say(`Opened ${d.name}.`);
   grid.focus();
@@ -295,7 +296,7 @@ async function save(forceNew: boolean): Promise<void> {
   if (grid.isEditing) grid.commit();
   setBusy(true);
   try {
-    const bytes = await engine.xlsx(printInfoFor(sheets.map((s) => s.name)));
+    const bytes = await engine.xlsx({ ...printInfoFor(sheets.map((s) => s.name)), filters: filters.snapshot() });
     const filename = `${doc.name.replace(/\.(xlsx|csv|tsv|txt)$/i, "")}.xlsx`;
     let handle: Handle | null = doc.handle;
     if (handle && !forceNew) {
