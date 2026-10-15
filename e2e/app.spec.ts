@@ -1223,3 +1223,49 @@ test("Rotate and Crop work on a selected picture, are saved in the file, and Und
   expect(plain).not.toContain("rot=");
   expect(problems).toEqual([]);
 });
+
+test("a turned picture is selected where it is drawn, and its frame turns with it", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(String(e)));
+  await start(page);
+  await goTo(page, "B2");
+  // a wide picture: 240 by 60 pixels
+  const png = Buffer.from(
+    await page.evaluate(async () => {
+      const c = document.createElement("canvas");
+      c.width = 240;
+      c.height = 60;
+      c.getContext("2d")!.fillRect(0, 0, 240, 60);
+      const b: Blob = await new Promise((ok) => c.toBlob((x) => ok(x!), "image/png"));
+      return [...new Uint8Array(await b.arrayBuffer())];
+    }),
+  );
+  await page.locator("#pic-input").setInputFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator("#status")).toContainText("Picture added");
+  await page.locator("[data-tab=insert]").click();
+  const [saved] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Control+s")]);
+  const xml = textOf((await readZip(new Uint8Array(readFileSync((await saved.path())!)))).files.get("xl/drawings/drawing1.xml")!);
+  const num = (tag: string, scope: string) => Number(new RegExp(`<xdr:${scope}>[\\s\\S]*?<xdr:${tag}>(-?\\d+)</xdr:${tag}>`).exec(xml)![1]);
+  const x0 = 54 + 90 * num("col", "from") + num("colOff", "from") / 9525;
+  const y0 = 26 + 22 * num("row", "from") + num("rowOff", "from") / 9525;
+  const x1 = 54 + 90 * num("col", "to") + num("colOff", "to") / 9525;
+  const y1 = 26 + 22 * num("row", "to") + num("rowOff", "to") / 9525;
+  const w = x1 - x0;
+  const h = y1 - y0;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  expect(w - h).toBeGreaterThan(20); // wide enough to tell the two shapes apart
+  const at = (x: number, y: number) => page.locator(".grid-scroller").click({ position: { x, y } });
+  await at(cx, cy);
+  await page.locator("#s-picrot").click(); // turned a quarter
+  await goTo(page, "A1");
+  await expect(page.locator("#s-picrot")).toBeDisabled();
+  // above the old frame but inside the turned picture: selects it
+  await at(cx, cy - h / 2 - Math.min(10, (w - h) / 4));
+  await expect(page.locator("#s-picrot")).toBeEnabled();
+  await goTo(page, "A1");
+  // inside the old frame near its right end, outside the turned picture: does not
+  await at(cx + w / 2 - 4, cy);
+  await expect(page.locator("#s-picrot")).toBeDisabled();
+  expect(problems).toEqual([]);
+});

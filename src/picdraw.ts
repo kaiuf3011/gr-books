@@ -38,6 +38,9 @@ export function drawPicture(ctx: CanvasRenderingContext2D, img: ImageBitmap | HT
   ctx.restore();
 }
 
+/** A point (or a movement) turned by `a` radians about the origin. */
+export const turnPoint = (x: number, y: number, a: number): { x: number; y: number } => ({ x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) });
+
 /** The size of the smallest upright box that holds a w × h box turned by the picture's rotation. */
 export function turnedSize(look: PictureLook, w: number, h: number): { w: number; h: number } {
   const a = radians(look);

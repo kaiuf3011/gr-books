@@ -1,6 +1,6 @@
 // The grid: draws only the cells in view on a canvas, so a million rows scroll smoothly. Native scrollbars come
 // from a scroller element whose content has the full size of the sheet.
-import { drawPicture, sourceRect } from "./picdraw";
+import { drawPicture, radians, sourceRect, turnPoint } from "./picdraw";
 import { type ChartDef, type ChartColors, type SeriesData, drawChart } from "./chartdraw";
 import type { Block, Deco, Engine, Kind, Look, TableInfo } from "./engine";
 import type { Anchor, Link, Note, PictureInfo } from "./extras";
@@ -722,13 +722,15 @@ export class Grid {
     const { px, py } = this.pt(e);
     if (px < HEADER_W || py < HEADER_H) return null;
     const v = this.view();
-    const inside = (a: Anchor) => {
+    const inside = (a: Anchor, angle = 0) => {
       const b = this.chartBox(a);
       const x = this.pageX(b.x, v.x);
       const y = this.pageY(b.y, v.y);
-      return px >= x && px <= x + b.w && py >= y && py <= y + b.h;
+      // a turned picture is hit where it is drawn: the point is turned back into the picture's own frame
+      const t = angle ? turnPoint(px - (x + b.w / 2), py - (y + b.h / 2), -angle) : { x: px - (x + b.w / 2), y: py - (y + b.h / 2) };
+      return Math.abs(t.x) <= b.w / 2 && Math.abs(t.y) <= b.h / 2;
     };
-    for (let i = this.pictures.length - 1; i >= 0; i--) if (inside(this.pictures[i].info)) return { kind: "picture", index: i };
+    for (let i = this.pictures.length - 1; i >= 0; i--) if (inside(this.pictures[i].info, radians(this.pictures[i].info))) return { kind: "picture", index: i };
     for (let i = this.charts.length - 1; i >= 0; i--) if (inside(this.charts[i].def)) return { kind: "chart", index: i };
     return null;
   }
@@ -760,12 +762,20 @@ export class Grid {
       if (x > this.width || y > this.height || x + b.w < HEADER_W || y + b.h < HEADER_H) return null;
       return { x, y, w: b.w, h: b.h };
     };
-    const frame = (box: { x: number; y: number; w: number; h: number }) => {
+    // the frame of a selected chart or picture; a turned picture's frame turns with it
+    const frame = (box: { x: number; y: number; w: number; h: number }, angle = 0) => {
+      ctx.save();
+      if (angle) {
+        ctx.translate(box.x + box.w / 2, box.y + box.h / 2);
+        ctx.rotate(angle);
+        ctx.translate(-box.x - box.w / 2, -box.y - box.h / 2);
+      }
       ctx.strokeStyle = p.accent;
       ctx.lineWidth = 2;
       ctx.strokeRect(box.x, box.y, box.w, box.h);
       ctx.fillStyle = p.accent;
       ctx.fillRect(box.x + box.w - 6, box.y + box.h - 6, 10, 10);
+      ctx.restore();
     };
     const sel = this.floatSel;
     this.charts.forEach((ch, i) => {
@@ -784,7 +794,7 @@ export class Grid {
         ctx.strokeStyle = p.grid;
         ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
       }
-      if (sel && sel.kind === "picture" && sel.index === i) frame(box);
+      if (sel && sel.kind === "picture" && sel.index === i) frame(box, radians(pic.info));
     });
   }
 
@@ -891,7 +901,9 @@ export class Grid {
       const { px: x, py: y } = this.pt(e);
       const bx = this.pageX(b.x, this.view().x);
       const by = this.pageY(b.y, this.view().y);
-      const corner = x >= bx + b.w - 12 && y >= by + b.h - 12;
+      const angle = fl.kind === "picture" ? radians(this.pictures[fl.index].info) : 0;
+      const t = angle ? turnPoint(x - (bx + b.w / 2), y - (by + b.h / 2), -angle) : { x: x - (bx + b.w / 2), y: y - (by + b.h / 2) };
+      const corner = t.x >= b.w / 2 - 12 && t.y >= b.h / 2 - 12;
       this.drag = { ref: fl, mode: corner ? "size" : "move", x: e.clientX, y: e.clientY, anchor: { ...d }, moved: false };
       this.scroller.setPointerCapture(e.pointerId);
       return;
@@ -963,8 +975,14 @@ export class Grid {
     }
     if (this.drag) {
       const d = this.drag;
-      const dx = (e.clientX - d.x) / this.zoom;
-      const dy = (e.clientY - d.y) / this.zoom;
+      let dx = (e.clientX - d.x) / this.zoom;
+      let dy = (e.clientY - d.y) / this.zoom;
+      if (d.mode === "size" && d.ref.kind === "picture") {
+        // the corner of a turned picture is dragged along the picture's own sides
+        const own = turnPoint(dx, dy, -radians(this.pictures[d.ref.index].info));
+        dx = own.x;
+        dy = own.y;
+      }
       if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
       d.moved = true;
       const b = this.chartBox(d.anchor);
