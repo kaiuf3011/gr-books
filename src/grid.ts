@@ -93,6 +93,16 @@ interface Palette {
   link: string;
 }
 
+/** A rounded box as the current path (roundRect is not in every browser that is still around). */
+function roundedBox(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
 function palette(): Palette {
   const css = getComputedStyle(document.documentElement);
   const v = (n: string) => css.getPropertyValue(n).trim();
@@ -1647,7 +1657,7 @@ export class Grid {
     const merged = this.mergeAt(r.r0, r.c0);
     if (!single && !(merged && merged.r0 === r.r0 && merged.r1 === r.r1 && merged.c0 === r.c0 && merged.c1 === r.c1)) {
       ctx.fillStyle = p.accent;
-      ctx.globalAlpha = 0.12;
+      ctx.globalAlpha = 0.1;
       ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
       ctx.globalAlpha = 1;
     }
@@ -1656,10 +1666,14 @@ export class Grid {
     ctx.strokeRect(x0 + 1, y0 + 1, x1 - x0 - 2, y1 - y0 - 2);
     if (!this.editing && !this.locked && r.r1 < MAX_ROWS - 1 && r.c1 < MAX_COLS - 1) {
       ctx.fillStyle = p.accent;
-      ctx.fillRect(x1 - 4, y1 - 4, 7, 7);
+      ctx.beginPath();
+      roundedBox(ctx, x1 - 4, y1 - 4, 8, 8, 2);
+      ctx.fill();
       ctx.strokeStyle = p.bg;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x1 - 3.5, y1 - 3.5, 6, 6);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      roundedBox(ctx, x1 - 4, y1 - 4, 8, 8, 2);
+      ctx.stroke();
     }
     const dragged = this.fillDrag?.preview ?? (this.moveDrag?.moved ? this.moveDrag.preview : null);
     if (dragged) {
@@ -1701,7 +1715,7 @@ export class Grid {
   private paintHeaders(panes: Pane[], v: { x: number; y: number }): void {
     const { ctx, pal: p } = this;
     const sel = this.range;
-    ctx.font = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.font = '500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     ctx.textBaseline = "middle";
     ctx.textAlign = "center";
     ctx.fillStyle = p.header;
@@ -1732,9 +1746,11 @@ export class Grid {
         if (active) {
           ctx.fillStyle = p.headerActive;
           ctx.fillRect(x, 0, w, HEADER_H);
+          ctx.fillStyle = p.accent;
+          ctx.fillRect(x, HEADER_H - 2, w, 2);
         }
         ctx.fillStyle = active ? p.accent : p.headerText;
-        ctx.fillText(colName(c), x + w / 2, HEADER_H / 2 + 1);
+        ctx.fillText(colName(c), x + w / 2, HEADER_H / 2);
         ctx.strokeStyle = p.grid;
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -1767,9 +1783,11 @@ export class Grid {
         if (active) {
           ctx.fillStyle = p.headerActive;
           ctx.fillRect(0, y, HEADER_W, rh);
+          ctx.fillStyle = p.accent;
+          ctx.fillRect(HEADER_W - 2, y, 2, rh);
         }
         ctx.fillStyle = active ? p.accent : p.headerText;
-        ctx.fillText(String(r + 1), HEADER_W / 2, y + rh / 2 + 1);
+        ctx.fillText(String(r + 1), HEADER_W / 2, y + rh / 2);
         ctx.strokeStyle = p.grid;
         ctx.lineWidth = 1;
         ctx.beginPath();

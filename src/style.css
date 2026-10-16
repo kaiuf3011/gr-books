@@ -1135,3 +1135,17 @@ dialog button.primary,
 .toolbar button:has(> .i + span):disabled .i {
   opacity: 0.5;
 }
+
+/* the grid: lighter lines and headers, a soft green for the selected row and column headings */
+:root {
+  --grid-line: #e6e9ed;
+  --header-text: #6b7480;
+  --header-active: #e4f2ea;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --grid-line: #2a2f34;
+    --header-text: #98a2ad;
+    --header-active: #1d3328;
+  }
+}
