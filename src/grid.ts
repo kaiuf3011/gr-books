@@ -1656,10 +1656,20 @@ export class Grid {
     const single = r.r0 === r.r1 && r.c0 === r.c1;
     const merged = this.mergeAt(r.r0, r.c0);
     if (!single && !(merged && merged.r0 === r.r0 && merged.r1 === r.r1 && merged.c0 === r.c0 && merged.c1 === r.c1)) {
+      // the whole selection is tinted except the active cell, which stays clear (as in Excel)
+      const am = this.mergeAt(this.anchor.row, this.anchor.col);
+      const ax0 = this.colX(am ? am.c0 : this.anchor.col, v.x);
+      const ay0 = this.rowY(am ? am.r0 : this.anchor.row, v.y);
+      const ax1 = this.colEnd(am ? am.c1 : this.anchor.col, v.x);
+      const ay1 = this.rowEnd(am ? am.r1 : this.anchor.row, v.y);
+      ctx.save();
       ctx.fillStyle = p.accent;
-      ctx.globalAlpha = 0.1;
-      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = 0.13;
+      ctx.beginPath();
+      ctx.rect(x0, y0, x1 - x0, y1 - y0);
+      ctx.rect(ax0, ay0, ax1 - ax0, ay1 - ay0);
+      ctx.fill("evenodd");
+      ctx.restore();
     }
     ctx.strokeStyle = p.accent;
     ctx.lineWidth = 2;
@@ -1743,13 +1753,16 @@ export class Grid {
         }
         const x = this.colX(c, v.x);
         const active = c >= sel.c0 && c <= sel.c1;
+        const whole = active && sel.r0 === 0 && sel.r1 >= MAX_ROWS - 1;
         if (active) {
-          ctx.fillStyle = p.headerActive;
+          ctx.fillStyle = whole ? p.accent : p.headerActive;
           ctx.fillRect(x, 0, w, HEADER_H);
-          ctx.fillStyle = p.accent;
-          ctx.fillRect(x, HEADER_H - 2, w, 2);
+          if (!whole) {
+            ctx.fillStyle = p.accent;
+            ctx.fillRect(x, HEADER_H - 2, w, 2);
+          }
         }
-        ctx.fillStyle = active ? p.accent : p.headerText;
+        ctx.fillStyle = whole ? p.bg : active ? p.accent : p.headerText;
         ctx.fillText(colName(c), x + w / 2, HEADER_H / 2);
         ctx.strokeStyle = p.grid;
         ctx.lineWidth = 1;
@@ -1780,13 +1793,16 @@ export class Grid {
           continue;
         }
         const active = r >= sel.r0 && r <= sel.r1;
+        const whole = active && sel.c0 === 0 && sel.c1 >= MAX_COLS - 1;
         if (active) {
-          ctx.fillStyle = p.headerActive;
+          ctx.fillStyle = whole ? p.accent : p.headerActive;
           ctx.fillRect(0, y, HEADER_W, rh);
-          ctx.fillStyle = p.accent;
-          ctx.fillRect(HEADER_W - 2, y, 2, rh);
+          if (!whole) {
+            ctx.fillStyle = p.accent;
+            ctx.fillRect(HEADER_W - 2, y, 2, rh);
+          }
         }
-        ctx.fillStyle = active ? p.accent : p.headerText;
+        ctx.fillStyle = whole ? p.bg : active ? p.accent : p.headerText;
         ctx.fillText(String(r + 1), HEADER_W / 2, y + rh / 2);
         ctx.strokeStyle = p.grid;
         ctx.lineWidth = 1;
@@ -1797,6 +1813,17 @@ export class Grid {
       }
       ctx.restore();
     }
+    // the corner: a small triangle that selects everything, filled when everything is selected
+    const all = sel.r0 === 0 && sel.c0 === 0 && sel.r1 >= MAX_ROWS - 1 && sel.c1 >= MAX_COLS - 1;
+    ctx.fillStyle = all ? p.accent : p.headerText;
+    ctx.globalAlpha = all ? 1 : 0.45;
+    ctx.beginPath();
+    ctx.moveTo(HEADER_W - 5, HEADER_H - 14);
+    ctx.lineTo(HEADER_W - 5, HEADER_H - 5);
+    ctx.lineTo(HEADER_W - 14, HEADER_H - 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
     ctx.strokeStyle = p.grid;
     ctx.lineWidth = 1;
     ctx.beginPath();
